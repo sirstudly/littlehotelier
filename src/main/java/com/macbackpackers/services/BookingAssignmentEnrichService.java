@@ -478,6 +478,7 @@ public class BookingAssignmentEnrichService {
         a.setCheckinDate( java.time.LocalDate.parse( br.getStartDate() ) );
         a.setCheckoutDate( java.time.LocalDate.parse( br.getEndDate() ) );
         a.setRoomId( StringUtils.trimToNull( br.getRoomId() ) );
+        a.setIsRoomLocked( br.getIsRoomLocked() );
         try {
             a.setRoomTypeId( Integer.parseInt( br.getRoomTypeId() ) );
         }

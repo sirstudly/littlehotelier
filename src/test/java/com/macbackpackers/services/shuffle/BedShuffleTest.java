@@ -28,7 +28,6 @@ import java.util.stream.Collectors;
 import org.apache.commons.io.IOUtils;
 import org.junit.jupiter.api.Test;
 
-import com.macbackpackers.beans.BedLock;
 import com.macbackpackers.beans.BookingAssignment;
 import com.macbackpackers.beans.RoomBed;
 
@@ -170,7 +169,7 @@ public class BedShuffleTest {
                 .collect( Collectors.toList() );
         assertThat( order, contains( Relaxation.UNLOCK, Relaxation.GROUP_SPLIT ) );
         ShuffleSuggestion.Option unlock = s.getAlternatives().get( 0 );
-        assertThat( unlock.notes(), hasItem( startsWith( "Remove the bed lock on 2 (Guest x)" ) ) );
+        assertThat( unlock.notes(), hasItem( startsWith( "Unlock 2 (Guest x)" ) ) );
         assertThat( unlock.moves().stream().anyMatch( m -> m.booking().key().equals( "x" ) ), is( true ) );
     }
 
@@ -195,7 +194,7 @@ public class BedShuffleTest {
     }
 
     @Test
-    public void buildCalendarPinsOnlyBookingsOnTheirLockedBed() {
+    public void buildCalendarPinsOnlyBookingsWithNativeLock() {
         List<RoomBed> rooms = new ArrayList<>();
         for ( String id : List.of( "1-1", "1-2" ) ) {
             RoomBed r = new RoomBed();
@@ -206,12 +205,11 @@ public class BedShuffleTest {
             r.setActive( "Y" );
             rooms.add( r );
         }
-        List<BookingAssignment> rows = List.of(
-                assignment( 1, "onLock", 10L, "1-1" ),
-                assignment( 2, "offLock", 20L, "1-2" ) );
-        BedLock onBed = lock( 10L, "1-1" );
-        BedLock elsewhere = lock( 20L, "1-1" );
-        BedCalendar calendar = BedShuffleService.buildCalendar( rooms, rows, d( 1 ), List.of( onBed, elsewhere ) );
+        BookingAssignment lockedRow = assignment( 1, "onLock", 10L, "1-1" );
+        lockedRow.setIsRoomLocked( "1" );
+        BookingAssignment unlockedRow = assignment( 2, "offLock", 20L, "1-2" );
+        unlockedRow.setIsRoomLocked( "0" );
+        BedCalendar calendar = BedShuffleService.buildCalendar( rooms, List.of( lockedRow, unlockedRow ), d( 1 ) );
 
         ShuffleBooking locked = calendar.booking( "onLock" );
         assertThat( locked.locked(), is( true ) );
@@ -234,14 +232,8 @@ public class BedShuffleTest {
         a.setCheckoutDate( d( 7 ) );
         a.setBedStatus( "confirmed" );
         a.setInHouseYn( "N" );
+        a.setIsRoomLocked( "0" );
         return a;
-    }
-
-    private static BedLock lock( long reservationId, String roomId ) {
-        BedLock l = new BedLock();
-        l.setReservationId( reservationId );
-        l.setRoomId( roomId );
-        return l;
     }
 
     /**

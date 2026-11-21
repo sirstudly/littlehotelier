@@ -19,7 +19,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
-import com.macbackpackers.beans.BedLock;
 import com.macbackpackers.beans.BookingAssignment;
 import com.macbackpackers.beans.RoomBed;
 import com.macbackpackers.dao.WordPressDAO;
@@ -112,7 +111,7 @@ public class BedShuffleService {
      */
     private BedCalendar loadCalendar( LocalDate today ) {
         return buildCalendar( dao.fetchActiveHousekeepingRooms(),
-                dao.fetchCurrentBookingAssignmentsCheckingOutAfter( today.minusDays( 1 ) ), today, dao.fetchActiveBedLocks() );
+                dao.fetchCurrentBookingAssignmentsCheckingOutAfter( today.minusDays( 1 ) ), today );
     }
 
     public static ShuffleSuggestion suggest( BedCalendar calendar, long reservationId ) {
@@ -573,7 +572,7 @@ public class BedShuffleService {
             for ( ShuffleBooking b : calendar.bookings() ) {
                 String before = calendar.currentAssignment().get( b.key() );
                 if ( b.locked() && false == Objects.equals( before, r.assignment().get( b.key() ) ) ) {
-                    notes.add( "Remove the bed lock on " + b.label() + " (" + calendar.bed( before ).label() + ") first" );
+                    notes.add( "Unlock " + b.label() + " (" + calendar.bed( before ).label() + ") in Cloudbeds first" );
                 }
             }
             if ( notes.isEmpty() ) {
@@ -673,22 +672,10 @@ public class BedShuffleService {
 
     /**
      * @param rooms active beds (excluding Unallocated), including staff dorms (their bookings are pinned)
-     * @param rows  current booking assignments checking out on or after {@code today}
+     * @param rows  current booking assignments checking out on or after {@code today};
+     *            Cloudbeds {@code is_room_locked} pins the booking when assigned
      */
     public static BedCalendar buildCalendar( List<RoomBed> rooms, List<BookingAssignment> rows, LocalDate today ) {
-        return buildCalendar( rooms, rows, today, List.of() );
-    }
-
-    /**
-     * @param rooms active beds (excluding Unallocated), including staff dorms (their bookings are pinned)
-     * @param rows  current booking assignments checking out on or after {@code today}
-     * @param locks active bed locks; a booking on its locked bed is pinned (and marked locked)
-     */
-    public static BedCalendar buildCalendar( List<RoomBed> rooms, List<BookingAssignment> rows, LocalDate today,
-            List<BedLock> locks ) {
-        Set<String> lockedBeds = locks.stream()
-                .map( l -> lockKey( l.getReservationId(), l.getRoomId() ) )
-                .collect( Collectors.toSet() );
         Map<String, ShuffleBed> beds = rooms.stream()
                 .collect( Collectors.toMap( RoomBed::getId,
                         r -> new ShuffleBed( r.getId(), r.getRoom(), r.getBedName(), r.getRoomTypeId(),
@@ -716,7 +703,7 @@ public class BedShuffleService {
                     || row.getCheckinLocalDate().isBefore( today )
                     || ( bed != null && bed.isNonGuest() )
                     || calendar.roomType( roomTypeId ).isNonGuest();
-            boolean locked = false == pinned && bed != null && lockedBeds.contains( lockKey( row.getReservationId(), bed.id() ) );
+            boolean locked = false == pinned && bed != null && row.isRoomLocked();
             calendar.addBooking( new ShuffleBooking( row.getAssignmentKey(),
                     reservation ? row.getReservationId() : -row.getId(),
                     StringUtils.defaultString( row.getGuestName() ), roomTypeId,
@@ -724,9 +711,5 @@ public class BedShuffleService {
                     bed == null ? null : bed.id() );
         }
         return calendar;
-    }
-
-    private static String lockKey( long reservationId, String roomId ) {
-        return reservationId + "/" + roomId;
     }
 }

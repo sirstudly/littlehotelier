@@ -71,6 +71,7 @@ public class BookingAssignmentMapperTest {
         assertThat( a.getPaymentOutstanding(), comparesEqualTo( new BigDecimal( "40.00" ) ) );
         assertThat( a.isHotelCollect(), is( true ) );
         assertThat( a.getDataHref(), containsString( "reservations/555" ) );
+        assertThat( a.getIsRoomLocked(), nullValue() ); // omitted on event → preserve on upsert
 
         // folio columns are REST-owned
         assertThat( a.getPaymentTotal(), nullValue() );
@@ -111,6 +112,18 @@ public class BookingAssignmentMapperTest {
         assertThat( a.getAssignmentKey(), is( "na-1" ) );
         assertThat( a.getRoomId(), nullValue() );
         assertThat( a.getRoom(), is( "Unallocated" ) );
+    }
+
+    @Test
+    public void mapsNativeRoomLockFlag() {
+        Map<String, String> raw = baseGuest();
+        raw.put( "room_id", "10-3" );
+        raw.put( "booking_rooms_id", "br-lock" );
+        raw.put( "is_room_locked", "1" );
+        BookingAssignment a = mapper.toAssignment( new CloudbedsCalendarEvent( raw ), roomsById );
+        assertThat( a, notNullValue() );
+        assertThat( a.isRoomLocked(), is( true ) );
+        assertThat( a.effectiveIsRoomLocked(), is( "1" ) );
     }
 
     @Test

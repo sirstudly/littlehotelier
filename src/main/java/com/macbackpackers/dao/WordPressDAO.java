@@ -15,8 +15,6 @@ import com.macbackpackers.beans.AirbnbImportBatch;
 import com.macbackpackers.beans.AirbnbPayment;
 import com.macbackpackers.beans.AirbnbPayoutEmailLine;
 import com.macbackpackers.services.AirbnbPayoutEmailParser;
-import com.macbackpackers.beans.BedLock;
-import com.macbackpackers.beans.BedLockViolation;
 import com.macbackpackers.beans.BlacklistEntry;
 import com.macbackpackers.beans.BookingAssignment;
 import com.macbackpackers.beans.BookingReport;
@@ -990,23 +988,6 @@ public interface WordPressDAO {
      * Booking sources with a commission divisor valid on {@code asOf}.
      */
     List<BookingSourceLookup> fetchCommissionRates( LocalDate asOf );
-
-    // --- Bed locks (set from the Cloudbeds calendar userscript) ---
-
-    /** Reservation ids with at least one active (not unlocked) bed lock. */
-    Set<Long> fetchActiveBedLockReservationIds();
-
-    /** All active bed locks. */
-    List<BedLock> fetchActiveBedLocks();
-
-    /** Active bed locks for a reservation. */
-    List<BedLock> fetchActiveBedLocksForReservation( long reservationId );
-
-    /** The unresolved violation for a bed lock, or null. */
-    BedLockViolation fetchOpenBedLockViolation( long bedLockId );
-
-    /** Inserts (id 0) or updates a violation. */
-    void saveBedLockViolation( BedLockViolation violation );
 
     // --- Airbnb payments import ---
 

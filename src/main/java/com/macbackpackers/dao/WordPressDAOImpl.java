@@ -5,8 +5,6 @@ import com.macbackpackers.beans.AirbnbImportBatch;
 import com.macbackpackers.beans.AirbnbPayment;
 import com.macbackpackers.beans.AirbnbPayoutEmail;
 import com.macbackpackers.beans.AirbnbPayoutEmailLine;
-import com.macbackpackers.beans.BedLock;
-import com.macbackpackers.beans.BedLockViolation;
 import com.macbackpackers.beans.BlacklistEntry;
 import com.macbackpackers.beans.BookingAssignment;
 import com.macbackpackers.beans.BookingSourceLookup;
@@ -2128,6 +2126,7 @@ public class WordPressDAOImpl implements WordPressDAO {
         List<BookingAssignment> currents = listCurrentBookingAssignmentByKey( next.getAssignmentKey() );
         BookingAssignment current = currents.isEmpty() ? null : currents.get( 0 );
         next.preserveCalendarEventIdFrom( current );
+        next.preserveIsRoomLockedFrom( current );
         if ( currents.size() == 1 && false == currents.get( 0 ).differsForVersioning( next ) ) {
             return false;
         }
@@ -2286,6 +2285,7 @@ public class WordPressDAOImpl implements WordPressDAO {
                 continue;
             }
             desired.preserveCalendarEventIdFrom( cur );
+            desired.preserveIsRoomLockedFrom( cur );
             if ( cur.differsForVersioning( desired ) ) {
                 desired.carryFolioFrom( cur );
                 closeIds.add( cur.getId() );
@@ -2408,55 +2408,6 @@ public class WordPressDAOImpl implements WordPressDAO {
                 BookingSourceLookup.class )
                 .setParameter( "asOf", asOf )
                 .getResultList();
-    }
-
-    // --- Bed locks ---
-
-    @Override
-    @Transactional( readOnly = true )
-    public Set<Long> fetchActiveBedLockReservationIds() {
-        return new HashSet<>( em.createQuery(
-                "SELECT DISTINCT l.reservationId FROM BedLock l WHERE l.unlockedDate IS NULL", Long.class )
-                .getResultList() );
-    }
-
-    @Override
-    @Transactional( readOnly = true )
-    public List<BedLock> fetchActiveBedLocks() {
-        return em.createQuery( "FROM BedLock l WHERE l.unlockedDate IS NULL ORDER BY l.id", BedLock.class )
-                .getResultList();
-    }
-
-    @Override
-    @Transactional( readOnly = true )
-    public List<BedLock> fetchActiveBedLocksForReservation( long reservationId ) {
-        return em.createQuery(
-                "FROM BedLock l WHERE l.reservationId = :id AND l.unlockedDate IS NULL ORDER BY l.id", BedLock.class )
-                .setParameter( "id", reservationId )
-                .getResultList();
-    }
-
-    @Override
-    @Transactional( readOnly = true )
-    public BedLockViolation fetchOpenBedLockViolation( long bedLockId ) {
-        List<BedLockViolation> open = em.createQuery(
-                "FROM BedLockViolation v WHERE v.bedLockId = :id AND v.resolvedDate IS NULL ORDER BY v.id DESC",
-                BedLockViolation.class )
-                .setParameter( "id", bedLockId )
-                .setMaxResults( 1 )
-                .getResultList();
-        return open.isEmpty() ? null : open.get( 0 );
-    }
-
-    @Override
-    @Transactional
-    public void saveBedLockViolation( BedLockViolation violation ) {
-        if ( violation.getId() == 0 ) {
-            em.persist( violation );
-        }
-        else {
-            em.merge( violation );
-        }
     }
 
     @Override

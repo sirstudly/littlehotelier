@@ -679,6 +679,7 @@ CREATE TABLE `wp_lh_booking_assignment` (
   `booking_rooms_id` varchar(64) DEFAULT NULL,
   `reservation_id` bigint(20) unsigned DEFAULT NULL,
   `room_id` varchar(255) DEFAULT NULL,
+  `is_room_locked` char(1) NOT NULL DEFAULT '0',
   `room` varchar(50) DEFAULT NULL,
   `bed_name` varchar(50) DEFAULT NULL,
   `room_type_id` int(10) unsigned DEFAULT NULL,
@@ -722,7 +723,7 @@ CREATE TABLE `wp_lh_booking_assignment` (
 -- Definitions and notes: src/main/config/migrations/2026-09-26-booking-assignment-views.sql
 CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY INVOKER VIEW `v_wp_lh_booking_current` AS
 SELECT a.id, a.assignment_key, a.reservation_id, a.booking_rooms_id,
-       a.room_id, a.room, a.bed_name, a.room_type_id, rm.room_type, rm.capacity,
+       a.room_id, a.is_room_locked, a.room, a.bed_name, a.room_type_id, rm.room_type, rm.capacity,
        a.guest_name, a.email,
        a.checkin_date, a.checkout_date, DATEDIFF( a.checkout_date, a.checkin_date ) AS nights,
        CASE WHEN a.checkout_date < CURDATE() THEN 'Y' ELSE 'N' END AS departed_yn,

@@ -56,6 +56,10 @@ public class BookingAssignment {
     @Column( name = "room_id" )
     private String roomId;
 
+    /** Cloudbeds native calendar lock ({@code is_room_locked} "1" / "0"); null means omitted (preserve). */
+    @Column( name = "is_room_locked", nullable = false )
+    private String isRoomLocked;
+
     @Column( name = "room" )
     private String room;
 
@@ -188,6 +192,27 @@ public class BookingAssignment {
 
     public void setRoomId( String roomId ) {
         this.roomId = roomId;
+    }
+
+    public String getIsRoomLocked() {
+        return isRoomLocked;
+    }
+
+    /**
+     * Sets the Cloudbeds lock flag. Pass {@code null} or blank when the payload omitted the field
+     * so {@link #preserveIsRoomLockedFrom} can keep the previous value; otherwise {@code "1"} / {@code "0"}.
+     */
+    public void setIsRoomLocked( String isRoomLocked ) {
+        if ( isRoomLocked == null || isRoomLocked.isBlank() ) {
+            this.isRoomLocked = null;
+            return;
+        }
+        this.isRoomLocked = "1".equals( isRoomLocked.trim() ) ? "1" : "0";
+    }
+
+    /** {@code true} when Cloudbeds has locked this assignment ({@code is_room_locked=1}). */
+    public boolean isRoomLocked() {
+        return "1".equals( isRoomLocked );
     }
 
     public String getRoom() {
@@ -551,6 +576,24 @@ public class BookingAssignment {
     }
 
     /**
+     * When an incoming WS/REST payload omits {@code is_room_locked}, keep the previous value so
+     * partial updates do not unlock (or version) spuriously.
+     */
+    public void preserveIsRoomLockedFrom( BookingAssignment previous ) {
+        if ( previous == null ) {
+            return;
+        }
+        if ( StringUtilsBlank( isRoomLocked ) && false == StringUtilsBlank( previous.isRoomLocked ) ) {
+            isRoomLocked = previous.isRoomLocked;
+        }
+    }
+
+    /** Effective DB value ({@code "0"} when unset). */
+    public String effectiveIsRoomLocked() {
+        return "1".equals( isRoomLocked ) ? "1" : "0";
+    }
+
+    /**
      * Returns true when placement fields (the ones both WS and REST supply with the same meaning)
      * differ from {@code other}; this is what triggers a new version. REST-owned folio columns
      * ({@code payment_total}, {@code num_guests}, {@code email}, {@code notes}, {@code booking_source},
@@ -562,6 +605,7 @@ public class BookingAssignment {
             return true;
         }
         return false == eq( roomId, other.roomId )
+                || false == eq( effectiveIsRoomLocked(), other.effectiveIsRoomLocked() )
                 || false == eq( checkinDate, other.checkinDate )
                 || false == eq( checkoutDate, other.checkoutDate )
                 || false == eq( bedStatus, other.bedStatus )
@@ -578,7 +622,7 @@ public class BookingAssignment {
 
     /** Column order for native multi-row inserts; matches {@link #getInsertParameters()}. */
     public static final String[] INSERT_COLUMNS = { "assignment_key", "calendar_event_id", "booking_rooms_id",
-            "reservation_id", "room_id", "room", "bed_name", "room_type_id", "guest_name", "email",
+            "reservation_id", "room_id", "is_room_locked", "room", "bed_name", "room_type_id", "guest_name", "email",
             "checkin_date", "checkout_date", "bed_status", "in_house_yn", "source", "payment_total",
             "payment_outstanding", "visitor_levy_total", "rate_plan_name", "num_guests", "booking_reference",
             "reservation_identifier", "booking_source", "hotel_collect_yn", "booked_date", "notes", "comments", "data_href", "viewed_yn",
@@ -597,7 +641,8 @@ public class BookingAssignment {
      * Values in {@link #INSERT_COLUMNS} order (Y/N columns as {@code 'Y'} / {@code 'N'}).
      */
     public Object[] getInsertParameters() {
-        return new Object[] { assignmentKey, calendarEventId, bookingRoomsId, reservationId, roomId, room, bedName,
+        return new Object[] { assignmentKey, calendarEventId, bookingRoomsId, reservationId, roomId,
+                effectiveIsRoomLocked(), room, bedName,
                 roomTypeId, guestName, email, checkinDate, checkoutDate, bedStatus, inHouseYn, source, paymentTotal,
                 paymentOutstanding, visitorLevyTotal, ratePlanName, numberGuests, bookingReference, reservationIdentifier, bookingSource,
                 toYesNo( hotelCollect ), bookedDate, notes, comments, dataHref, toYesNo( viewed ), lastRestFetchedAt,

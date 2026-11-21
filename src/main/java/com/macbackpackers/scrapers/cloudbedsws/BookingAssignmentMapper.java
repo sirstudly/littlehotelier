@@ -98,6 +98,13 @@ public class BookingAssignmentMapper {
 
         a.setCalendarEventId( event.getId() );
         a.setRoomId( StringUtils.trimToNull( event.getRoomId() ) );
+        // Closures have no lock; guest tiles: set only when Cloudbeds sent the field (else preserve).
+        if ( false == closure ) {
+            a.setIsRoomLocked( event.getIsRoomLocked() );
+        }
+        else {
+            a.setIsRoomLocked( "0" );
+        }
         a.setCheckinDate( start );
         a.setCheckoutDate( end );
 

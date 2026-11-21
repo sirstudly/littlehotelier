@@ -164,7 +164,7 @@ public class BedCalendar {
     }
 
     /**
-     * @param allowUnlock true for the "remove a bed lock" alternative: locked bookings may move
+     * @param allowUnlock true for the Cloudbeds unlock alternative: locked bookings may move
      */
     public List<String> validate( Map<String, String> assignment, Set<String> relaxedKeys, boolean allowGroupSplit,
             boolean allowUnlock ) {

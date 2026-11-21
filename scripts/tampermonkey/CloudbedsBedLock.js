@@ -1,10 +1,12 @@
 // ==UserScript==
-// @name         Cloudbeds Manipulator: bed lock
+// @name         Cloudbeds Manipulator: bed lock (DEPRECATED)
 // @namespace    http://cloudbeds.com/
-// @version      0.2
+// @version      0.3
+// @deprecated   true
 // @updateURL    https://raw.githubusercontent.com/sirstudly/littlehotelier/refs/heads/master/scripts/tampermonkey/CloudbedsBedLock.js
 // @downloadURL  https://raw.githubusercontent.com/sirstudly/littlehotelier/refs/heads/master/scripts/tampermonkey/CloudbedsBedLock.js
-// @description  Lock a booking to its bed from the calendar pop-up; locks live on the backoffice and moves are flagged.
+// @description  DEPRECATED — use Cloudbeds native Lock/Unlock assignments instead (CloudbedsLockBedJob with lock=true|false). See https://myfrontdesk.cloudbeds.com/hc/en-us/articles/360049614594-Lock-Unlock-assignments-on-the-Classic-calendar
+// @homepageURL  https://myfrontdesk.cloudbeds.com/hc/en-us/articles/360049614594-Lock-Unlock-assignments-on-the-Classic-calendar
 // @author       RONBOT
 // @match        https://hotels.cloudbeds.com/connect/*
 // @match        https://macbackpackers.cloudbeds.com/connect/*
