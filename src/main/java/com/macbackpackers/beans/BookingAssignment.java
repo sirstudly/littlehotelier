@@ -594,6 +594,14 @@ public class BookingAssignment {
     }
 
     /**
+     * After preserve: ensure the NOT NULL column is set before Hibernate persist / bulk insert.
+     * Omitted lock on a new row defaults to unlocked.
+     */
+    public void ensureIsRoomLockedForPersist() {
+        isRoomLocked = effectiveIsRoomLocked();
+    }
+
+    /**
      * Returns true when placement fields (the ones both WS and REST supply with the same meaning)
      * differ from {@code other}; this is what triggers a new version. REST-owned folio columns
      * ({@code payment_total}, {@code num_guests}, {@code email}, {@code notes}, {@code booking_source},

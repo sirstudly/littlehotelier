@@ -2127,6 +2127,7 @@ public class WordPressDAOImpl implements WordPressDAO {
         BookingAssignment current = currents.isEmpty() ? null : currents.get( 0 );
         next.preserveCalendarEventIdFrom( current );
         next.preserveIsRoomLockedFrom( current );
+        next.ensureIsRoomLockedForPersist();
         if ( currents.size() == 1 && false == currents.get( 0 ).differsForVersioning( next ) ) {
             return false;
         }
@@ -2286,6 +2287,7 @@ public class WordPressDAOImpl implements WordPressDAO {
             }
             desired.preserveCalendarEventIdFrom( cur );
             desired.preserveIsRoomLockedFrom( cur );
+            desired.ensureIsRoomLockedForPersist();
             if ( cur.differsForVersioning( desired ) ) {
                 desired.carryFolioFrom( cur );
                 closeIds.add( cur.getId() );
@@ -2293,6 +2295,7 @@ public class WordPressDAOImpl implements WordPressDAO {
             }
         }
         for ( BookingAssignment remaining : desiredByKey.values() ) {
+            remaining.ensureIsRoomLockedForPersist();
             closeIds.add( null );
             inserts.add( remaining );
         }
