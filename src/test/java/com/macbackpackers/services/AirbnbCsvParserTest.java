@@ -75,6 +75,93 @@ public class AirbnbCsvParserTest {
                 is( false ) );
     }
 
+    private static final String HEADER_COMPLETED =
+            "Date,Type,Confirmation Code,Booking date,Start date,End date,Guest,Amount,Service fee,Gross earnings,Paid out\n";
+
+    private static String row( String... values ) {
+        return String.join( ",", values ) + "\n";
+    }
+
+    private static String reservationRow( String date, String code, String amount ) {
+        return row( date, "Reservation", code, "", "11/05/2026", "11/06/2026", "Guest " + code, amount, "0.00",
+                amount, "" );
+    }
+
+    private static String payoutRow( String date, String paidOut ) {
+        return row( date, "Payout", "", "", "", "", "", "", "", "", paidOut );
+    }
+
+    private static AirbnbPayment byCode( ParseResult result, String code ) {
+        return result.getPayments().stream()
+                .filter( p -> code.equals( p.getConfirmationCode() ) ).findFirst().orElse( null );
+    }
+
+    @Test
+    public void completedExport_groupMatchesPayout_marksPaidOut() throws Exception {
+        String csv = HEADER_COMPLETED
+                + payoutRow( "11/06/2026", "50.00" )
+                + reservationRow( "11/05/2026", "HMAAAA0001", "30.00" )
+                + reservationRow( "11/04/2026", "HMBBBB0002", "20.00" )
+                + payoutRow( "11/03/2026", "15.00" )
+                + reservationRow( "11/03/2026", "HMCCCC0003", "15.00" );
+        ParseResult result = AirbnbCsvParser.parse( csv );
+
+        assertThat( result.getUnverifiedCodes(), empty() );
+        assertThat( byCode( result, "HMAAAA0001" ).getPaidOutYn(), is( "Y" ) );
+        assertThat( byCode( result, "HMBBBB0002" ).getPaidOutYn(), is( "Y" ) );
+        assertThat( byCode( result, "HMCCCC0003" ).getPaidOutYn(), is( "Y" ) );
+    }
+
+    @Test
+    public void completedExport_groupMismatch_isUnverifiedAndNotPaid() throws Exception {
+        String csv = HEADER_COMPLETED
+                + payoutRow( "11/06/2026", "50.00" )
+                + reservationRow( "11/05/2026", "HMAAAA0001", "30.00" )
+                + reservationRow( "11/04/2026", "HMBBBB0002", "19.00" );
+        ParseResult result = AirbnbCsvParser.parse( csv );
+
+        assertThat( result.getUnverifiedCodes(), containsInAnyOrder( "HMAAAA0001", "HMBBBB0002" ) );
+        AirbnbPayment a = byCode( result, "HMAAAA0001" );
+        assertThat( a.getPaidOutYn(), is( "N" ) );
+        assertThat( a.getProcessingStatus(), is( AirbnbPayment.STATUS_NEEDS_REVIEW ) );
+        assertThat( a.getStatusReason(), containsString( "Airbnb payout group not verified" ) );
+    }
+
+    @Test
+    public void completedExport_rowsAboveFirstPayout_areNotPaidOut() throws Exception {
+        String csv = HEADER_COMPLETED
+                + reservationRow( "11/07/2026", "HMTOP00001", "25.00" )
+                + payoutRow( "11/06/2026", "10.00" )
+                + reservationRow( "11/05/2026", "HMBELOW001", "10.00" );
+        ParseResult result = AirbnbCsvParser.parse( csv );
+
+        assertThat( result.getUnverifiedCodes(), empty() );
+        assertThat( byCode( result, "HMTOP00001" ).getPaidOutYn(), is( "N" ) );
+        assertThat( byCode( result, "HMBELOW001" ).getPaidOutYn(), is( "Y" ) );
+    }
+
+    @Test
+    public void completedExport_dateIncreaseInGroup_isUnverified() throws Exception {
+        String csv = HEADER_COMPLETED
+                + payoutRow( "11/06/2026", "50.00" )
+                + reservationRow( "11/05/2026", "HMAAAA0001", "30.00" )
+                + reservationRow( "11/07/2026", "HMBBBB0002", "20.00" );
+        ParseResult result = AirbnbCsvParser.parse( csv );
+
+        assertThat( result.getUnverifiedCodes(), containsInAnyOrder( "HMAAAA0001", "HMBBBB0002" ) );
+        assertThat( byCode( result, "HMBBBB0002" ).getPaidOutYn(), is( "N" ) );
+    }
+
+    @Test
+    public void pendingExport_noPaidOutColumn_allUnpaid() throws Exception {
+        String csv = HEADER
+                + "11/05/2026,Reservation,HMPEND0001,11/03/2026,11/05/2026,11/06/2026,Guest,19.43,3.57,23.00\n";
+        ParseResult result = AirbnbCsvParser.parse( csv );
+
+        assertThat( result.getUnverifiedCodes(), empty() );
+        assertThat( byCode( result, "HMPEND0001" ).getPaidOutYn(), is( "N" ) );
+    }
+
     /** Access package-visible helper without coupling test to job class load quirks. */
     static final class AirbnbImportTransactionsJobKnownPattern {
         static boolean isKnown( AirbnbPayment p ) {

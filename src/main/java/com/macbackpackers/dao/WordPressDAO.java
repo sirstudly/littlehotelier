@@ -1019,6 +1019,12 @@ public interface WordPressDAO {
      */
     void markAirbnbPaymentNeedsReviewFromCancelEmail( String confirmationCode, String subject );
 
+    /**
+     * Sets {@code paid_out_yn=Y} on the import row for the confirmation code (no-op if no row).
+     * Sticky: never clears the flag.
+     */
+    void markAirbnbPaymentPaidOut( String confirmationCode );
+
     void updateAirbnbPayment( AirbnbPayment payment );
 
     /** True if this Gmail message id was already processed by the payout email poller. */

@@ -844,6 +844,7 @@ CREATE TABLE `wp_lh_airbnb_payment` (
   `processing_status` varchar(32) NOT NULL DEFAULT 'imported',
   `status_reason` varchar(512) DEFAULT NULL,
   `post_payment_field` varchar(32) DEFAULT NULL,
+  `paid_out_yn` char(1) NOT NULL DEFAULT 'N',
   `batch_id` bigint(20) unsigned DEFAULT NULL,
   `last_job_id` bigint(20) unsigned DEFAULT NULL,
   `created_date` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,

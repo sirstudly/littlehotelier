@@ -3,16 +3,27 @@ package com.macbackpackers.services;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
 
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.lang.reflect.Field;
 import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
+import org.htmlunit.WebClient;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentMatchers;
 
 import com.macbackpackers.beans.AirbnbPayment;
+import com.macbackpackers.beans.cloudbeds.responses.Customer;
 import com.macbackpackers.beans.cloudbeds.responses.Reservation;
 import com.macbackpackers.beans.cloudbeds.responses.TransactionRecord;
+import com.macbackpackers.dao.WordPressDAO;
 import com.macbackpackers.jobs.AirbnbImportTransactionsJob;
 import com.macbackpackers.scrapers.CloudbedsScraper;
 
@@ -152,6 +163,154 @@ public class AirbnbPaymentReconcileServiceTest {
         cancellation.setHasCancellationFee( "Y" );
         cancellation.setAmount( new BigDecimal( "-37.57" ) );
         assertThat( AirbnbImportTransactionsJob.isKnownPattern( cancellation ), is( true ) );
+    }
+
+    private static final String CODE = "HMRECON001";
+    private static final String RES_ID = "123456";
+
+    private CloudbedsScraper scraper;
+    private WordPressDAO dao;
+    private WebClient webClient;
+    private AirbnbPaymentReconcileService service;
+
+    @BeforeEach
+    public void setUpService() throws Exception {
+        scraper = mock( CloudbedsScraper.class );
+        dao = mock( WordPressDAO.class );
+        webClient = mock( WebClient.class );
+        service = new AirbnbPaymentReconcileService();
+        setField( service, "cloudbedsScraper", scraper );
+        setField( service, "dao", dao );
+    }
+
+    @Test
+    public void cancelled_unpaid_voidsPrepaid_processed() throws Exception {
+        stubBooking( "canceled", "0.00", airbnbPrepaidLine( "19.43" ) );
+        AirbnbPayment p = importRow( "N", "Y" );
+
+        AirbnbPaymentReconcileService.ReconcileResult result =
+                service.reconcile( webClient, p, AirbnbPaymentReconcileService.ACTION_AUTO );
+
+        assertThat( result.getStatus(), is( AirbnbPayment.STATUS_PROCESSED ) );
+        verify( scraper ).voidFolioPayment( webClient, RES_ID, "PAY-AIRBNB" );
+    }
+
+    @Test
+    public void cancelled_paidOut_needsReview_noVoid() throws Exception {
+        stubBooking( "canceled", "0.00", airbnbPrepaidLine( "19.43" ) );
+        AirbnbPayment p = importRow( "Y", "Y" );
+
+        AirbnbPaymentReconcileService.ReconcileResult result =
+                service.reconcile( webClient, p, AirbnbPaymentReconcileService.ACTION_AUTO );
+
+        assertThat( result.getStatus(), is( AirbnbPayment.STATUS_NEEDS_REVIEW ) );
+        verify( scraper, never() ).voidFolioPayment( ArgumentMatchers.any(), ArgumentMatchers.anyString(),
+                ArgumentMatchers.anyString() );
+    }
+
+    @Test
+    public void cancelled_unpaid_nonAirbnbCredit_needsReview_noVoid() throws Exception {
+        stubBooking( "canceled", "0.00", airbnbPrepaidLine( "19.43" ),
+                payment( "Cash", "50.00", "Front desk cash" ) );
+        AirbnbPayment p = importRow( "N", "Y" );
+
+        AirbnbPaymentReconcileService.ReconcileResult result =
+                service.reconcile( webClient, p, AirbnbPaymentReconcileService.ACTION_AUTO );
+
+        assertThat( result.getStatus(), is( AirbnbPayment.STATUS_NEEDS_REVIEW ) );
+        verify( scraper, never() ).voidFolioPayment( ArgumentMatchers.any(), ArgumentMatchers.anyString(),
+                ArgumentMatchers.anyString() );
+    }
+
+    @Test
+    public void cancelled_unpaid_balanceRemains_needsReview() throws Exception {
+        stubBooking( "canceled", "40.00", airbnbPrepaidLine( "19.43" ) );
+        AirbnbPayment p = importRow( "N", "Y" );
+
+        AirbnbPaymentReconcileService.ReconcileResult result =
+                service.reconcile( webClient, p, AirbnbPaymentReconcileService.ACTION_AUTO );
+
+        assertThat( result.getStatus(), is( AirbnbPayment.STATUS_NEEDS_REVIEW ) );
+        verify( scraper ).voidFolioPayment( webClient, RES_ID, "PAY-AIRBNB" );
+    }
+
+    @Test
+    public void cancelEmail_unpaid_voidsPrepaid_processed() throws Exception {
+        stubBooking( "canceled", "0.00", airbnbPrepaidLine( "19.43" ) );
+        AirbnbPayment p = importRow( "N", "Y" );
+
+        AirbnbPaymentReconcileService.ReconcileResult result = service.reconcile( webClient, p,
+                AirbnbPaymentReconcileService.ACTION_VOID_UNPAID_ON_CANCEL );
+
+        assertThat( result.getStatus(), is( AirbnbPayment.STATUS_PROCESSED ) );
+        verify( scraper ).voidFolioPayment( webClient, RES_ID, "PAY-AIRBNB" );
+    }
+
+    @Test
+    public void cancelEmail_paidOut_needsReview_noVoid() throws Exception {
+        stubBooking( "canceled", "0.00", airbnbPrepaidLine( "19.43" ) );
+        AirbnbPayment p = importRow( "Y", "Y" );
+
+        AirbnbPaymentReconcileService.ReconcileResult result = service.reconcile( webClient, p,
+                AirbnbPaymentReconcileService.ACTION_VOID_UNPAID_ON_CANCEL );
+
+        assertThat( result.getStatus(), is( AirbnbPayment.STATUS_NEEDS_REVIEW ) );
+        verify( scraper, never() ).voidFolioPayment( ArgumentMatchers.any(), ArgumentMatchers.anyString(),
+                ArgumentMatchers.anyString() );
+    }
+
+    @Test
+    public void cancelEmail_bookingNotCanceled_needsReview_noVoid() throws Exception {
+        stubBooking( "confirmed", "0.00", airbnbPrepaidLine( "19.43" ) );
+        AirbnbPayment p = importRow( "N", "Y" );
+
+        AirbnbPaymentReconcileService.ReconcileResult result = service.reconcile( webClient, p,
+                AirbnbPaymentReconcileService.ACTION_VOID_UNPAID_ON_CANCEL );
+
+        assertThat( result.getStatus(), is( AirbnbPayment.STATUS_NEEDS_REVIEW ) );
+        verify( scraper, never() ).voidFolioPayment( ArgumentMatchers.any(), ArgumentMatchers.anyString(),
+                ArgumentMatchers.anyString() );
+    }
+
+    /** Cloudbeds match: one Airbnb channel-collect reservation with the given status, folio and balance. */
+    private void stubBooking( String status, String balanceDue, TransactionRecord... folio ) throws Exception {
+        Customer match = new Customer();
+        match.setId( RES_ID );
+        match.setThirdPartyIdentifier( CODE );
+        when( scraper.getReservations( webClient, CODE ) ).thenReturn( Collections.singletonList( match ) );
+
+        Reservation res = new Reservation();
+        res.setReservationId( RES_ID );
+        res.setStatus( status );
+        res.setSourceName( "Airbnb (API)" );
+        res.setThirdPartyIdentifier( CODE );
+        res.setBalanceDue( new BigDecimal( balanceDue ) );
+        when( scraper.getReservationRetry( webClient, RES_ID ) ).thenReturn( res );
+        when( scraper.getTransactionsByReservation( webClient, RES_ID ) ).thenReturn( Arrays.asList( folio ) );
+    }
+
+    private static TransactionRecord airbnbPrepaidLine( String paid ) {
+        TransactionRecord t = payment( "airbnb", paid, CloudbedsScraper.AIRBNB_PREPAID_PAYMENT_DESCRIPTION );
+        t.setPaymentId( "PAY-AIRBNB" );
+        t.setCanBeVoided( true );
+        t.setVoidFlag( false );
+        return t;
+    }
+
+    private static AirbnbPayment importRow( String paidOutYn, String hasReservationYn ) {
+        AirbnbPayment p = new AirbnbPayment();
+        p.setConfirmationCode( CODE );
+        p.setHasReservation( hasReservationYn );
+        p.setPaidOutYn( paidOutYn );
+        p.setAmount( new BigDecimal( "19.43" ) );
+        p.setPostPaymentField( AirbnbPayment.FIELD_AMOUNT );
+        return p;
+    }
+
+    private static void setField( Object target, String name, Object value ) throws Exception {
+        Field f = target.getClass().getDeclaredField( name );
+        f.setAccessible( true );
+        f.set( target, value );
     }
 
     private static Reservation reservationWithStatus( String status ) {

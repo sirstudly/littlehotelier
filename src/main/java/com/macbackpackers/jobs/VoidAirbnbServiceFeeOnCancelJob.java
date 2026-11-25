@@ -11,10 +11,12 @@ import org.htmlunit.WebClient;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 
+import com.macbackpackers.beans.AirbnbPayment;
 import com.macbackpackers.beans.cloudbeds.responses.Reservation;
 import com.macbackpackers.beans.cloudbeds.responses.TransactionRecord;
 import com.macbackpackers.scrapers.CloudbedsScraper;
 import com.macbackpackers.services.AirbnbPaymentReconcileService;
+import com.macbackpackers.services.AirbnbPaymentReconcileService.ReconcileResult;
 
 /**
  * On canceled/no-show Airbnb channel-collect bookings, voids ronbot Airbnb service-fee room-revenue
@@ -32,6 +34,10 @@ public class VoidAirbnbServiceFeeOnCancelJob extends AbstractJob {
     @Autowired
     @Transient
     private CloudbedsScraper cloudbedsScraper;
+
+    @Autowired
+    @Transient
+    private AirbnbPaymentReconcileService reconcileService;
 
     @Override
     public void processJob() throws Exception {
@@ -59,6 +65,36 @@ public class VoidAirbnbServiceFeeOnCancelJob extends AbstractJob {
         int voided = cloudbedsScraper.voidAirbnbServiceFeeAdjustments( cbWebClient, res.getReservationId() );
         LOGGER.info( "Voided {} Airbnb service-fee adjust(s) on canceled/no-show reservation {}",
                 voided, res.getReservationId() );
+
+        AirbnbPayment payment = findImportRow( res );
+        if ( payment != null && AirbnbPayment.STATUS_IGNORED.equals( payment.getProcessingStatus() ) ) {
+            return;
+        }
+        if ( payment != null && payment.isYn( payment.getPaidOutYn() ) ) {
+            // Airbnb already remitted this booking: keep the prepaid and send it to manual review.
+            payment.setProcessingStatus( AirbnbPayment.STATUS_NEEDS_REVIEW );
+            payment.setStatusReason( "Airbnb payout already received; prepaid not voided on cancel" );
+            dao.updateAirbnbPayment( payment );
+            LOGGER.info( "Reservation {} canceled but paid out; prepaid left in place", res.getReservationId() );
+            return;
+        }
+
+        ReconcileResult result = reconcileService.voidUnpaidPrepaidOnCancel( cbWebClient, res );
+        LOGGER.info( "Reservation {} canceled, unpaid prepaid check -> {} ({})", res.getReservationId(),
+                result.getStatus(), result.getReason() );
+        if ( payment != null ) {
+            payment.setProcessingStatus( result.getStatus() );
+            payment.setStatusReason( result.getReason() );
+            dao.updateAirbnbPayment( payment );
+        }
+    }
+
+    private AirbnbPayment findImportRow( Reservation res ) {
+        AirbnbPayment payment = dao.fetchAirbnbPaymentByConfirmationCode( res.getThirdPartyIdentifier() );
+        if ( payment == null ) {
+            payment = dao.fetchAirbnbPaymentByReservationId( res.getReservationId() );
+        }
+        return payment;
     }
 
     @Override

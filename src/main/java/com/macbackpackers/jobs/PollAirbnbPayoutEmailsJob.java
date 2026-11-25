@@ -52,12 +52,17 @@ public class PollAirbnbPayoutEmailsJob extends AbstractJob {
         }
 
         Set<String> touchedCodes = new LinkedHashSet<>();
-        int processedPayoutEmails = processPayoutEmails( touchedCodes );
+        Set<String> paidOutCodes = new LinkedHashSet<>();
+        int processedPayoutEmails = processPayoutEmails( touchedCodes, paidOutCodes );
         int processedCancelEmails = processCancelEmails();
 
         int enqueued = 0;
         for ( String code : touchedCodes ) {
             dao.upsertAirbnbPaymentFromPayoutEmail( code );
+            if ( paidOutCodes.contains( code ) ) {
+                // Money was sent for this code: set before shouldSkipEnqueue, which may skip the import.
+                dao.markAirbnbPaymentPaidOut( code );
+            }
             AirbnbPayment payment = dao.fetchAirbnbPaymentByConfirmationCode( code );
             if ( payment == null ) {
                 continue;
@@ -98,7 +103,7 @@ public class PollAirbnbPayoutEmailsJob extends AbstractJob {
                 processedPayoutEmails, processedCancelEmails, enqueued );
     }
 
-    private int processPayoutEmails( Set<String> touchedCodes ) throws Exception {
+    private int processPayoutEmails( Set<String> touchedCodes, Set<String> paidOutCodes ) throws Exception {
         String query = "from:automated@airbnb.com in:anywhere subject:\"We sent a payout\" newer_than:"
                 + getDaysBack() + "d";
         List<GmailMessageDto> messages = gmailService.searchMessages( query, 50, false, null );
@@ -129,6 +134,9 @@ public class PollAirbnbPayoutEmailsJob extends AbstractJob {
                 line.setSupersededYn( "N" );
                 lines.add( line );
                 touchedCodes.add( item.getConfirmationCode() );
+                if ( item.isReservation() ) {
+                    paidOutCodes.add( item.getConfirmationCode() );
+                }
             }
 
             if ( lines.isEmpty() ) {
@@ -175,8 +183,46 @@ public class PollAirbnbPayoutEmailsJob extends AbstractJob {
             }
             dao.markAirbnbPaymentNeedsReviewFromCancelEmail( code, msg.getSubject() );
             LOGGER.info( "Marked {} needs_review from cancel email {}", code, msg.getId() );
+            enqueueVoidUnpaidOnCancel( code );
         }
         return processed;
+    }
+
+    /**
+     * Unpaid prepaid on a canceled booking is voided by the child job. Paid-out or unknown rows
+     * stay needs_review from the cancel mark.
+     */
+    private void enqueueVoidUnpaidOnCancel( String code ) throws Exception {
+        AirbnbPayment payment = dao.fetchAirbnbPaymentByConfirmationCode( code );
+        if ( payment == null ) {
+            LOGGER.info( "Cancel email {}: no import row yet; void waits for CSV import", code );
+            return;
+        }
+        if ( payment.isYn( payment.getPaidOutYn() ) ) {
+            LOGGER.info( "Cancel email {}: paid out; left needs_review", code );
+            return;
+        }
+        if ( AirbnbPayment.STATUS_IGNORED.equals( payment.getProcessingStatus() ) ) {
+            return;
+        }
+        if ( dao.hasPendingAirbnbImportTransactionJob( code ) ) {
+            LOGGER.info( "Skipping void enqueue for {}: pending AirbnbImportTransactionJob", code );
+            return;
+        }
+
+        payment.setProcessingStatus( AirbnbPayment.STATUS_PROCESSING );
+        payment.setStatusReason( null );
+        dao.updateAirbnbPayment( payment );
+
+        AirbnbImportTransactionJob child = new AirbnbImportTransactionJob();
+        child.setStatus( JobStatus.submitted );
+        child.setConfirmationCode( code );
+        child.setAction( AirbnbPaymentReconcileService.ACTION_VOID_UNPAID_ON_CANCEL );
+        int childId = dao.insertJob( child );
+        payment.setLastJobId( Long.valueOf( childId ) );
+        dao.updateAirbnbPayment( payment );
+        LOGGER.info( "Enqueued AirbnbImportTransactionJob {} for {} action={}", childId, code,
+                AirbnbPaymentReconcileService.ACTION_VOID_UNPAID_ON_CANCEL );
     }
 
     private boolean shouldSkipEnqueue( AirbnbPayment payment, EmailTotals totals ) {

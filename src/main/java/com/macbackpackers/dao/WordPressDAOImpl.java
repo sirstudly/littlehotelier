@@ -2501,6 +2501,9 @@ public class WordPressDAOImpl implements WordPressDAO {
         existing.setLineTypes( payment.getLineTypes() );
         existing.setPostPaymentField( payment.getPostPaymentField() );
         existing.setBatchId( payment.getBatchId() );
+        // Sticky paid-out: a pending upload must not clear a flag set by a completed export or email.
+        existing.setPaidOutYn( existing.isYn( existing.getPaidOutYn() ) || payment.isYn( payment.getPaidOutYn() )
+                ? "Y" : "N" );
         if ( payment.getProcessingStatus() != null ) {
             existing.setProcessingStatus( payment.getProcessingStatus() );
         }
@@ -2598,7 +2601,28 @@ public class WordPressDAOImpl implements WordPressDAO {
 
     @Override
     @Transactional
+    public void markAirbnbPaymentPaidOut( String confirmationCode ) {
+        if ( StringUtils.isBlank( confirmationCode ) ) {
+            return;
+        }
+        AirbnbPayment existing = fetchAirbnbPaymentByConfirmationCode( confirmationCode );
+        if ( existing == null || existing.isYn( existing.getPaidOutYn() ) ) {
+            return;
+        }
+        existing.setPaidOutYn( "Y" );
+        em.merge( existing );
+    }
+
+    @Override
+    @Transactional
     public void updateAirbnbPayment( AirbnbPayment payment ) {
+        // Sticky: a stale in-memory copy must not clear a paid-out flag set elsewhere.
+        if ( payment.getId() > 0 ) {
+            AirbnbPayment persisted = em.find( AirbnbPayment.class, payment.getId() );
+            if ( persisted != null && persisted.isYn( persisted.getPaidOutYn() ) ) {
+                payment.setPaidOutYn( "Y" );
+            }
+        }
         em.merge( payment );
     }
 

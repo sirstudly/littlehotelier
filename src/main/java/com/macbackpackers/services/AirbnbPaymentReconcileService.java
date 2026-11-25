@@ -40,6 +40,8 @@ public class AirbnbPaymentReconcileService {
     public static final String ACTION_VOID_REPOST = "void_repost";
     public static final String ACTION_MARK_PROCESSED = "mark_processed";
     public static final String ACTION_MARK_IGNORED = "mark_ignored";
+    /** Enqueued by the Airbnb cancel email: void unpaid prepaid only, never post. */
+    public static final String ACTION_VOID_UNPAID_ON_CANCEL = "void_unpaid_on_cancel";
 
     @Autowired
     private CloudbedsScraper cloudbedsScraper;
@@ -82,6 +84,16 @@ public class AirbnbPaymentReconcileService {
         if ( ACTION_POST_AMOUNT.equals( action ) || ACTION_POST_GROSS.equals( action )
                 || ACTION_VOID_REPOST.equals( action ) ) {
             return reconcileReservationOnly( webClient, payment, res, action );
+        }
+
+        if ( ACTION_VOID_UNPAID_ON_CANCEL.equals( action ) ) {
+            return reconcileUnpaidCancel( webClient, payment, res );
+        }
+
+        // Canceled booking that Airbnb has not paid out: void the prepaid, never post onto it.
+        if ( res.isCanceledOrNoShow() && false == payment.isYn( payment.getPaidOutYn() )
+                && payment.isYn( payment.getHasReservation() ) ) {
+            return reconcileReservationOnly( webClient, payment, res, ACTION_AUTO );
         }
 
         if ( payment.isYn( payment.getHasCancellationFee() )
@@ -139,13 +151,66 @@ public class AirbnbPaymentReconcileService {
         return res;
     }
 
+    /**
+     * Cancel-email path. Voids unpaid prepaid on a canceled booking; never posts.
+     */
+    private ReconcileResult reconcileUnpaidCancel( WebClient webClient, AirbnbPayment payment,
+            Reservation res ) throws Exception {
+        if ( false == res.isCanceledOrNoShow() ) {
+            return new ReconcileResult( AirbnbPayment.STATUS_NEEDS_REVIEW,
+                    "Airbnb cancel email but Cloudbeds booking is " + res.getStatus() );
+        }
+        if ( payment.isYn( payment.getPaidOutYn() ) ) {
+            return new ReconcileResult( AirbnbPayment.STATUS_NEEDS_REVIEW,
+                    "Airbnb cancel email for a booking already paid out; prepaid not voided" );
+        }
+        return voidUnpaidPrepaidOnCancel( webClient, res );
+    }
+
+    /**
+     * Voids Airbnb prepaid lines on a canceled or no-show booking that Airbnb has not paid out.
+     * Leaves the folio alone (needs_review) when non-Airbnb payment credits are present.
+     * Processed only when the remaining balance is zero, or only the visitor levy is owed.
+     */
+    public ReconcileResult voidUnpaidPrepaidOnCancel( WebClient webClient, Reservation res ) throws Exception {
+        List<TransactionRecord> txns = cloudbedsScraper.getTransactionsByReservation( webClient,
+                res.getReservationId() );
+        if ( false == unsafeNonAirbnbPaymentCredits( txns ).isEmpty() ) {
+            return new ReconcileResult( AirbnbPayment.STATUS_NEEDS_REVIEW,
+                    "Canceled, unpaid: non-Airbnb payment credits on folio; prepaid not voided" );
+        }
+
+        for ( TransactionRecord txn : airbnbPaymentLines( txns ) ) {
+            BigDecimal paid = txn.getPaidAsBigDecimal();
+            if ( paid != null && paid.compareTo( BigDecimal.ZERO ) > 0 && txn.isVoidable()
+                    && false == txn.isVoided() && StringUtils.isNotBlank( txn.getPaymentId() ) ) {
+                cloudbedsScraper.voidFolioPayment( webClient, res.getReservationId(), txn.getPaymentId() );
+            }
+        }
+
+        Reservation refreshed = cloudbedsScraper.getReservationRetry( webClient, res.getReservationId() );
+        BigDecimal balanceDue = nullToZero( refreshed.getBalanceDue() );
+        boolean onlyVisitorLevyOwed = refreshed.getBalanceDue() != null
+                && withinTolerance( EdinburghVisitorLevyCalculator.getBalanceDueExcludingVisitorLevy( refreshed ),
+                        BigDecimal.ZERO );
+        if ( withinTolerance( balanceDue, BigDecimal.ZERO ) || onlyVisitorLevyOwed ) {
+            return new ReconcileResult( AirbnbPayment.STATUS_PROCESSED,
+                    "Canceled, unpaid: voided Airbnb prepaid; balanceDue=" + balanceDue );
+        }
+        return new ReconcileResult( AirbnbPayment.STATUS_NEEDS_REVIEW,
+                "Canceled, unpaid: after voiding Airbnb prepaid, balanceDue=" + balanceDue );
+    }
+
     private ReconcileResult reconcileReservationOnly( WebClient webClient, AirbnbPayment payment,
             Reservation res, String action ) throws Exception {
         // Airbnb may still report a Reservation payout after Cloudbeds canceled/no-showed and
-        // wiped rates — never post prepaid / service-fee adjust onto those folios.
+        // wiped rates. Remitted money stays for review; unpaid prepaid is voided, never posted.
         if ( res.isCanceledOrNoShow() ) {
-            return new ReconcileResult( AirbnbPayment.STATUS_NEEDS_REVIEW,
-                    "Reservation payout but Cloudbeds booking is " + res.getStatus() );
+            if ( payment.isYn( payment.getPaidOutYn() ) ) {
+                return new ReconcileResult( AirbnbPayment.STATUS_NEEDS_REVIEW,
+                        "Reservation payout but Cloudbeds booking is " + res.getStatus() );
+            }
+            return voidUnpaidPrepaidOnCancel( webClient, res );
         }
 
         boolean useGross = AirbnbPayment.FIELD_GROSS.equalsIgnoreCase( payment.getPostPaymentField() )

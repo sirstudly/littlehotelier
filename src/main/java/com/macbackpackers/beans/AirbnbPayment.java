@@ -96,6 +96,10 @@ public class AirbnbPayment {
     @Column( name = "post_payment_field" )
     private String postPaymentField;
 
+    /** Y once Airbnb has remitted the money for this code. Sticky: only ever set to Y. */
+    @Column( name = "paid_out_yn", nullable = false )
+    private String paidOutYn = "N";
+
     @Column( name = "batch_id" )
     private Long batchId;
 
@@ -285,6 +289,14 @@ public class AirbnbPayment {
 
     public void setStatusReason( String statusReason ) {
         this.statusReason = statusReason;
+    }
+
+    public String getPaidOutYn() {
+        return paidOutYn;
+    }
+
+    public void setPaidOutYn( String paidOutYn ) {
+        this.paidOutYn = paidOutYn;
     }
 
     public String getPostPaymentField() {

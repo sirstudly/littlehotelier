@@ -60,6 +60,15 @@ public class AirbnbImportTransactionsJob extends AbstractJob {
             row.setBatchId( batchId );
             row.setPostPaymentField( batch.getPostPaymentField() );
 
+            if ( parsed.getUnverifiedCodes().contains( row.getConfirmationCode() ) ) {
+                // Payout group failed validation: hold for manual review, leave email lines active.
+                LOGGER.warn( "Airbnb import {} held for review: {}", row.getConfirmationCode(),
+                        row.getStatusReason() );
+                row.setProcessingStatus( AirbnbPayment.STATUS_NEEDS_REVIEW );
+                dao.upsertAirbnbPayment( row );
+                continue;
+            }
+
             // CSV is truth at import time for this confirmation code — supersede prior email lines.
             dao.supersedeAirbnbPayoutEmailLines( row.getConfirmationCode() );
 
