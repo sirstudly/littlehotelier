@@ -2,13 +2,16 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { rememberBotIds } from "./botIdentity.js";
 import {
   config,
+  getGroupPersona,
   getGroupProperty,
   isAllowlistedGroup,
   normalizeJid,
+  type PersonaId,
   type PropertyId,
 } from "./env.js";
 import { timingSafeEqual } from "node:crypto";
 import { askRonbot, chunkWhatsAppText, hasPrimedAgent } from "./agent/runner.js";
+import { PERSONAS } from "./agent/personas.js";
 import { extractGuestRequests, guestRequestInputSchema } from "./agent/guestRequests.js";
 import { MembershipCache } from "./membership.js";
 import {
@@ -205,6 +208,12 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
   const reason = shouldHandle(msg, membership, transcript, chatKey);
   if (!reason) return;
 
+  // Groups use their own persona. DMs use the sender's highest-priority persona (ops wins).
+  // An unknown sender falls back to events, the least-privileged persona.
+  const persona: PersonaId = msg.isGroup
+    ? getGroupPersona(chatId)
+    : (membership.getSenderPersona(senderId) ?? "events");
+
   if (recentMessageIds.has(msg.messageId)) return;
   recentMessageIds.add(msg.messageId);
   if (recentMessageIds.size > 500) {
@@ -246,7 +255,7 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
     const context = transcript.formatForPrompt(chatKey);
     const exchanges = transcript.formatRonbotExchanges(chatKey);
     const restartLines =
-      !hasPrimedAgent(chatKey) && transcript.hasBackfilledHistory(chatKey)
+      !hasPrimedAgent(chatKey, persona) && transcript.hasBackfilledHistory(chatKey)
         ? [
             "Note: bridge restarted; the history below was reloaded from WhatsApp and you have no memory of earlier turns beyond it.",
           ]
@@ -257,19 +266,17 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
         ? `Attached image: ${images[0]!.mimeType} (screenshot from WhatsApp)`
         : null,
     ].filter(Boolean);
-    const propertyLines = propertyContextLines(
-      msg.isGroup,
-      chatId,
-      senderId,
-      membership,
-    );
+    const hostelContext = PERSONAS[persona].hostelContext;
+    const propertyLines = hostelContext
+      ? propertyContextLines(msg.isGroup, chatId, senderId, membership)
+      : [];
     const requester = resolveRequester(senderId, membership.getLinkedIds(senderId));
     const prompt = [
       `WhatsApp ${msg.isGroup ? "group" : "DM"} chatId=${chatId}`,
       `Trigger=${reason}`,
       `From=${senderId}`,
       `Today=${new Date().toLocaleDateString("en-CA", { timeZone: "Europe/London" })}`,
-      requesterContextLine(requester),
+      ...(hostelContext ? [requesterContextLine(requester)] : []),
       ...propertyLines,
       ...restartLines,
       "",
@@ -284,9 +291,9 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
     ].join("\n");
 
     console.log(
-      `handling ${reason} chat=${chatId}${chatKey !== chatId ? ` key=${chatKey}` : ""} from=${senderId} requester=${requester?.alias ?? "unknown"}${images?.length ? " images=1" : ""}${restartLines.length ? " history=reloaded" : ""}`,
+      `handling ${reason} persona=${persona} chat=${chatId}${chatKey !== chatId ? ` key=${chatKey}` : ""} from=${senderId} requester=${requester?.alias ?? "unknown"}${images?.length ? " images=1" : ""}${restartLines.length ? " history=reloaded" : ""}`,
     );
-    const answer = await askRonbot(chatKey, prompt, images);
+    const answer = await askRonbot(chatKey, persona, prompt, images);
     if (isNoReply(answer)) {
       console.log(`silence NO_REPLY chat=${chatId} from=${senderId}`);
       return;

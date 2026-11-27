@@ -540,4 +540,91 @@ const { transcriptEntryFromPayload } = await import("../src/transcript.js");
   );
 }
 
+// Personas: groups.json `persona`, group lookup, DM ops-wins rule
+{
+  const { normalizePersonaId, getGroupPersona, config: personaConfig } = await import("../src/env.js");
+  assert(normalizePersonaId("EVENTS") === "events", "persona id case-insensitive");
+  assert(normalizePersonaId("media") === undefined, "unknown persona id rejected");
+  assert(
+    JSON.stringify(
+      parseGroupsJson({
+        groups: [
+          { id: "120363eee@g.us", persona: "events" },
+          { id: "120363fff@g.us", persona: "nope" },
+        ],
+      }),
+    ) === JSON.stringify([{ id: "120363eee@g.us", persona: "events" }, { id: "120363fff@g.us" }]),
+    "parse groups.json persona; invalid persona dropped",
+  );
+
+  const opsGroup = "120363ops000000000@g.us";
+  const eventsGroup = "120363evt000000000@g.us";
+  if (!personaConfig.groups.some((g) => g.id === opsGroup)) {
+    personaConfig.groups.push({ id: opsGroup, persona: "ops" });
+  }
+  if (!personaConfig.groups.some((g) => g.id === eventsGroup)) {
+    personaConfig.groups.push({ id: eventsGroup, persona: "events" });
+  }
+  assert(getGroupPersona(eventsGroup) === "events", "events group resolves to events persona");
+  assert(getGroupPersona(groupId) === "ops", "untagged group defaults to ops persona");
+
+  const personaMembership = new MembershipCache({} as never);
+  const joinEvent = (group: string, lid: string) =>
+    ({
+      event: "group.v2.participants",
+      payload: { group: { id: group }, type: "join", participants: [{ id: lid }] },
+    }) as never;
+  const eventsOnly = "77700011122255@lid";
+  const inBoth = "77700011122266@lid";
+  personaMembership.applyParticipantEvent(joinEvent(eventsGroup, eventsOnly));
+  personaMembership.applyParticipantEvent(joinEvent(eventsGroup, inBoth));
+  personaMembership.applyParticipantEvent(joinEvent(opsGroup, inBoth));
+  assert(personaMembership.getSenderPersona(eventsOnly) === "events", "events-only DM uses events");
+  assert(personaMembership.getSenderPersona(inBoth) === "ops", "dual member DM uses ops (ops wins)");
+  assert(
+    personaMembership.getSenderPersona("77700099999999@lid") === undefined,
+    "unknown sender has no persona",
+  );
+}
+
+// Persona agent options: events is web-only, sandboxed, and never reads MCP env
+{
+  const { buildAgentOptions, PERSONAS, EVENTS_TOOLS } = await import("../src/agent/personas.js");
+  let mcpEnvCalls = 0;
+  const inputs = (): Parameters<typeof buildAgentOptions>[1] => ({
+    modelId: "composer-2.5",
+    agentName: "smoke",
+    repoRoot: "/repo",
+    eventsSandboxDir: "/tmp/ronbot-events-smoke",
+    mcpEntry: "/repo/ronbot-mcp/dist/index.js",
+    mcpEnv: () => {
+      mcpEnvCalls++;
+      return { SMOKE_SECRET: "x" };
+    },
+  });
+
+  const evOpts = buildAgentOptions("events", inputs());
+  assert(mcpEnvCalls === 0, "events never reads MCP env");
+  assert(!("mcpServers" in evOpts), "events has no mcpServers");
+  assert(
+    JSON.stringify(evOpts.tools) === JSON.stringify(["webSearch", "webFetch"]),
+    "events tools are web search and fetch only",
+  );
+  assert(JSON.stringify([...EVENTS_TOOLS]) === JSON.stringify(["webSearch", "webFetch"]), "EVENTS_TOOLS");
+  assert(evOpts.local?.cwd === "/tmp/ronbot-events-smoke", "events cwd is the sandbox, not the repo");
+
+  const opsOpts = buildAgentOptions("ops", inputs());
+  assert(mcpEnvCalls === 1, "ops reads MCP env once");
+  assert(opsOpts.local?.cwd === "/repo", "ops cwd is the repo");
+  assert(opsOpts.tools === undefined, "ops keeps the default toolset");
+  assert(opsOpts.mcpServers !== undefined && "ronbot-ops" in opsOpts.mcpServers, "ops has ronbot-ops MCP");
+
+  assert(PERSONAS.ops.hostelContext && !PERSONAS.events.hostelContext, "hostel context only for ops");
+  assert(
+    !/cloudbeds|mcp|ronbot-ops/i.test(PERSONAS.events.systemPrompt),
+    "events prompt does not reference hostel tooling",
+  );
+  assert(PERSONAS.events.systemPrompt.includes("NO_REPLY"), "events prompt keeps silence contract");
+}
+
 console.log("smoke-triggers: ok");

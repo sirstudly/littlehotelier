@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseEnv } from "dotenv";
@@ -37,7 +38,22 @@ function envInt(name: string, fallback: number): number {
 export const PROPERTY_IDS = ["crh", "hsh", "rmb", "lsh"] as const;
 export type PropertyId = (typeof PROPERTY_IDS)[number];
 
-export type GroupEntry = { id: string; property?: PropertyId };
+/**
+ * Personas decide which tools and prompt an agent gets for a chat.
+ * `ops`: hostel staff (Cloudbeds MCP). `events`: web-only, no MCP, sandboxed cwd.
+ */
+export const PERSONA_IDS = ["ops", "events"] as const;
+export type PersonaId = (typeof PERSONA_IDS)[number];
+export const DEFAULT_PERSONA: PersonaId = "ops";
+
+const PERSONA_SET = new Set<string>(PERSONA_IDS);
+
+export function normalizePersonaId(raw: string): PersonaId | undefined {
+  const id = raw.trim().toLowerCase();
+  return PERSONA_SET.has(id) ? (id as PersonaId) : undefined;
+}
+
+export type GroupEntry = { id: string; property?: PropertyId; persona?: PersonaId };
 
 const PROPERTY_SET = new Set<string>(PROPERTY_IDS);
 
@@ -79,10 +95,12 @@ export function parseGroupEntriesFromEnv(raw: string): GroupEntry[] {
 }
 
 type GroupsJsonRaw = {
-  groups?: Array<string | { id?: unknown; property?: unknown }>;
+  groups?: Array<
+    string | { id?: unknown; property?: unknown; persona?: unknown }
+  >;
 };
 
-/** Parse groups.json shape (legacy string[] or objects with optional property). */
+/** Parse groups.json shape (legacy string[] or objects with optional property / persona). */
 export function parseGroupsJson(raw: unknown): GroupEntry[] {
   const groups = (raw as GroupsJsonRaw)?.groups;
   if (!Array.isArray(groups)) return [];
@@ -104,7 +122,17 @@ export function parseGroupsJson(raw: unknown): GroupEntry[] {
           `invalid property "${String(item.property)}" for group ${id}; allowlisting without property`,
         );
       }
-      out.push(property ? { id, property } : { id });
+      const persona =
+        item.persona != null ? normalizePersonaId(String(item.persona)) : undefined;
+      if (item.persona != null && !persona) {
+        console.warn(
+          `invalid persona "${String(item.persona)}" for group ${id}; using default persona "${DEFAULT_PERSONA}"`,
+        );
+      }
+      const entry: GroupEntry = { id };
+      if (property) entry.property = property;
+      if (persona) entry.persona = persona;
+      out.push(entry);
     }
   }
   return out;
@@ -147,6 +175,11 @@ export const config = {
   alertEmailTo: env("RONBOT_ALERT_EMAIL_TO"),
   groups: loadGroupAllowlist(),
   repoRoot: env("REPO_ROOT", repoRootDefault),
+  /**
+   * Empty working directory for the `events` persona (no secrets, no repo).
+   * Created at startup by the runner; never point this at the repo.
+   */
+  eventsSandboxDir: env("RONBOT_EVENTS_SANDBOX_DIR", path.join(os.tmpdir(), "ronbot-events")),
   mcpEntry:
     env("RONBOT_MCP_ENTRY") ||
     path.join(repoRootDefault, "ronbot-mcp", "dist", "index.js"),
@@ -207,6 +240,12 @@ export function isAllowlistedGroup(chatId: string): boolean {
 export function getGroupProperty(chatId: string): PropertyId | undefined {
   const jid = normalizeJid(chatId);
   return config.groups.find((g) => g.id === jid)?.property;
+}
+
+/** Persona for an allowlisted group; untagged groups keep the `ops` default. */
+export function getGroupPersona(chatId: string): PersonaId {
+  const jid = normalizeJid(chatId);
+  return config.groups.find((g) => g.id === jid)?.persona ?? DEFAULT_PERSONA;
 }
 
 export function normalizeJid(id: string): string {

@@ -1,3 +1,4 @@
+import { mkdirSync } from "node:fs";
 import {
   Agent,
   Cursor,
@@ -5,17 +6,22 @@ import {
   type SDKAgent,
   type SDKImage,
 } from "@cursor/sdk";
-import { config } from "../env.js";
-import { SYSTEM_PROMPT } from "./systemPrompt.js";
+import { config, type PersonaId } from "../env.js";
+import { buildAgentOptions, PERSONAS } from "./personas.js";
 
 interface ChatAgent {
   agent: SDKAgent;
   busy: boolean;
-  /** True after the first successful send that included SYSTEM_PROMPT. */
+  /** True after the first successful send that included the persona's system prompt. */
   primed: boolean;
 }
 
 const agents = new Map<string, ChatAgent>();
+
+/** One agent per chat per persona, so a person's DM can change persona without sharing context. */
+function agentKey(chatId: string, persona: PersonaId): string {
+  return `${chatId}:${persona}`;
+}
 
 function mcpEnv(): Record<string, string> {
   const env: Record<string, string> = {
@@ -73,57 +79,59 @@ export async function resolveApiKey(): Promise<string | undefined> {
   );
 }
 
-/** False until the first `askRonbot` for this chat since startup has sent the system prompt. */
-export function hasPrimedAgent(chatId: string): boolean {
-  return agents.get(chatId)?.primed ?? false;
+/** False until the first `askRonbot` for this chat and persona since startup has sent its system prompt. */
+export function hasPrimedAgent(chatId: string, persona: PersonaId): boolean {
+  return agents.get(agentKey(chatId, persona))?.primed ?? false;
 }
 
-async function getOrCreateAgent(chatId: string): Promise<SDKAgent> {
-  const existing = agents.get(chatId);
+async function getOrCreateAgent(chatId: string, persona: PersonaId): Promise<SDKAgent> {
+  const key = agentKey(chatId, persona);
+  const existing = agents.get(key);
   if (existing) return existing.agent;
+
+  if (persona === "events") {
+    // The events persona runs in an empty directory; create it on first use.
+    mkdirSync(config.eventsSandboxDir, { recursive: true });
+  }
 
   const apiKey = await resolveApiKey();
   // Do not pass AgentOptions.systemPrompt — the local agent binary rejects
   // unknown option '--system-prompt' (gated / unsupported on this SDK path).
-  // Instructions are prepended on the first send per chat instead.
-  const agent = await Agent.create({
-    ...(apiKey ? { apiKey } : {}),
-    model: { id: config.modelId },
-    name: `ronbot-${chatId.slice(0, 24)}`,
-    local: {
-      cwd: config.repoRoot,
-      settingSources: [],
-    },
-    mcpServers: {
-      "ronbot-ops": {
-        type: "stdio",
-        command: "node",
-        args: [config.mcpEntry],
-        env: mcpEnv(),
-      },
-    },
-  });
-  agents.set(chatId, { agent, busy: false, primed: false });
+  // Instructions are prepended on the first send per chat and persona instead.
+  const agent = await Agent.create(
+    buildAgentOptions(persona, {
+      apiKey,
+      modelId: config.modelId,
+      agentName: `ronbot-${persona}-${chatId.slice(0, 24)}`,
+      repoRoot: config.repoRoot,
+      eventsSandboxDir: config.eventsSandboxDir,
+      mcpEntry: config.mcpEntry,
+      mcpEnv,
+    }),
+  );
+  agents.set(key, { agent, busy: false, primed: false });
   return agent;
 }
 
 export async function askRonbot(
   chatId: string,
+  persona: PersonaId,
   userPrompt: string,
   images?: SDKImage[],
 ): Promise<string> {
-  const slot = agents.get(chatId);
+  const key = agentKey(chatId, persona);
+  const slot = agents.get(key);
   if (slot?.busy) {
     return "Still working on your previous question — give me a moment, then ask again.";
   }
 
-  const agent = await getOrCreateAgent(chatId);
-  const entry = agents.get(chatId)!;
+  const agent = await getOrCreateAgent(chatId, persona);
+  const entry = agents.get(key)!;
   entry.busy = true;
   try {
     const messageText = entry.primed
       ? userPrompt
-      : `${SYSTEM_PROMPT}\n\n---\n\n${userPrompt}`;
+      : `${PERSONAS[persona].systemPrompt}\n\n---\n\n${userPrompt}`;
     const run = await agent.send(
       images?.length ? { text: messageText, images } : messageText,
     );
@@ -132,7 +140,7 @@ export async function askRonbot(
       const detail = result.error?.message ?? result.result ?? "(no error detail)";
       const code = result.error?.code ? ` [${result.error.code}]` : "";
       console.error(
-        `agent run error chat=${chatId} runId=${result.id} durationMs=${result.durationMs ?? "?"}${code}: ${detail}`,
+        `agent run error chat=${chatId} persona=${persona} runId=${result.id} durationMs=${result.durationMs ?? "?"}${code}: ${detail}`,
       );
       return `I hit an error running that request (${detail.slice(0, 240)}). Please try again in a minute.`;
     }

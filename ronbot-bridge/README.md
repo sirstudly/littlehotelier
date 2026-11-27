@@ -52,6 +52,9 @@ RONBOT_WHATSAPP_GROUPS=120363...@g.us:hsh,120363...@g.us:lsh,120363...@g.us
 RONBOT_MENTION=@ronbot
 RONBOT_FOLLOWUP_MINUTES=15
 
+# Working directory for the `events` persona (must not contain secrets or the repo)
+# RONBOT_EVENTS_SANDBOX_DIR=/tmp/ronbot-events
+
 # Cursor + MCP
 CURSOR_API_KEY=cursor_...
 GOOGLE_APPLICATION_CREDENTIALS=/absolute/path/to/credentials/gcp-service-account.json
@@ -89,6 +92,32 @@ Build context is the **repo root**. The bridge image builds `ronbot-mcp` (`dist`
 6. Restart `ronbot-bridge` after updating groups
 
 Tagged groups inject `DefaultProperty` into the agent prompt. DMs infer the default from the sender’s tagged-group memberships; if they belong to multiple tagged properties, ronbot asks which one unless the message already names a property.
+
+### Personas (`ops`, `events`)
+
+Each allowlisted group has a **persona** that decides the agent's tools and system prompt. Set it per group in `config/groups.json` (default `ops`):
+
+```json
+{
+  "groups": [
+    { "id": "120363...@g.us", "property": "hsh" },
+    { "id": "120363...@g.us", "persona": "events" }
+  ]
+}
+```
+
+| Persona | Who | Tools | Working directory |
+|---------|-----|-------|-------------------|
+| `ops` | Hostel staff groups | `ronbot-ops` MCP (Cloudbeds, jobs, logs, SQL) | repo root |
+| `events` | Events group; members with no ops group | Web search and web fetch only (`webSearch`, `webFetch`). No MCP, shell, file, or subagent tools | empty sandbox (`RONBOT_EVENTS_SANDBOX_DIR`, default `$TMPDIR/ronbot-events`) |
+
+- **Groups** always use their own persona.
+- **Direct messages** use the sender's persona. If the sender is in any `ops` group, they get `ops` (ops wins). Otherwise, an events-group member gets `events`.
+- Persona is read from `groups.json` only. If `RONBOT_WHATSAPP_GROUPS` is set, it replaces `groups.json` and every group is `ops`.
+- `events` prompts omit hostel context lines (`DefaultProperty`, `Requester`).
+- Images still go to both personas, since they are sent as message input, not as a tool.
+
+Persona definitions: [`src/agent/personas.ts`](src/agent/personas.ts) (`buildAgentOptions`) and [`src/agent/personas/eventsPrompt.ts`](src/agent/personas/eventsPrompt.ts).
 
 ### Requester ("email me")
 

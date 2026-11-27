@@ -1,8 +1,12 @@
 import {
   config,
+  DEFAULT_PERSONA,
+  getGroupPersona,
   getGroupProperty,
   isAllowlistedGroup,
   normalizeJid,
+  type PersonaId,
+  PERSONA_IDS,
   type PropertyId,
   PROPERTY_IDS,
 } from "./env.js";
@@ -16,6 +20,21 @@ function sleep(ms: number): Promise<void> {
 const PROPERTY_ORDER = new Map(
   PROPERTY_IDS.map((id, index) => [id, index] as const),
 );
+
+/**
+ * DM persona priority follows PERSONA_IDS order: `ops` before `events`.
+ * A sender in both an ops group and an events group DMs as ops.
+ */
+const PERSONA_ORDER = new Map(PERSONA_IDS.map((id, index) => [id, index] as const));
+
+function addToSet<K, V>(map: Map<K, Set<V>>, key: K, value: V): void {
+  let set = map.get(key);
+  if (!set) {
+    set = new Set();
+    map.set(key, set);
+  }
+  set.add(value);
+}
 
 /** Record that all `jids` belong to one participant. */
 function linkIdentities(links: Map<string, Set<string>>, jids: string[]): void {
@@ -42,6 +61,8 @@ export class MembershipCache {
   private members = new Set<string>();
   /** senderJid → properties from tagged groups they belong to */
   private memberProperties = new Map<string, Set<PropertyId>>();
+  /** senderJid → personas of every allowlisted group they belong to */
+  private memberPersonas = new Map<string, Set<PersonaId>>();
   /** jid → other identities of the same participant (LID ↔ phone) */
   private linkedIds = new Map<string, Set<string>>();
   private lastRefreshMs = 0;
@@ -60,6 +81,18 @@ export class MembershipCache {
     return [...set].sort(
       (a, b) => (PROPERTY_ORDER.get(a) ?? 99) - (PROPERTY_ORDER.get(b) ?? 99),
     );
+  }
+
+  /**
+   * Persona for a 1:1 DM: highest-priority persona among the sender's allowlisted groups
+   * (`ops` wins over `events`). Undefined when the sender is not a known member.
+   */
+  getSenderPersona(senderId: string): PersonaId | undefined {
+    const set = this.memberPersonas.get(normalizeJid(senderId));
+    if (!set || set.size === 0) return undefined;
+    return [...set].sort(
+      (a, b) => (PERSONA_ORDER.get(a) ?? 99) - (PERSONA_ORDER.get(b) ?? 99),
+    )[0];
   }
 
   /** Other identities (phone / LID) seen for the same participant; excludes `senderId`. */
@@ -106,10 +139,12 @@ export class MembershipCache {
   private async doRefresh(): Promise<void> {
     const next = new Set<string>();
     const nextProps = new Map<string, Set<PropertyId>>();
+    const nextPersonas = new Map<string, Set<PersonaId>>();
     const nextLinks = new Map<string, Set<string>>();
 
     for (const group of config.groups) {
       if (!isAllowlistedGroup(group.id)) continue;
+      const persona = group.persona ?? DEFAULT_PERSONA;
       try {
         const participants = await this.waha.getGroupParticipants(group.id);
         for (const identities of participants) {
@@ -117,14 +152,8 @@ export class MembershipCache {
           linkIdentities(nextLinks, jids);
           for (const jid of jids) {
             next.add(jid);
-            if (group.property) {
-              let set = nextProps.get(jid);
-              if (!set) {
-                set = new Set();
-                nextProps.set(jid, set);
-              }
-              set.add(group.property);
-            }
+            addToSet(nextPersonas, jid, persona);
+            if (group.property) addToSet(nextProps, jid, group.property);
           }
         }
       } catch (err) {
@@ -133,6 +162,7 @@ export class MembershipCache {
     }
     this.members = next;
     this.memberProperties = nextProps;
+    this.memberPersonas = nextPersonas;
     this.linkedIds = nextLinks;
     this.lastRefreshMs = Date.now();
     console.log(
@@ -141,13 +171,11 @@ export class MembershipCache {
   }
 
   private addMemberProperty(senderId: string, property: PropertyId): void {
-    const jid = normalizeJid(senderId);
-    let set = this.memberProperties.get(jid);
-    if (!set) {
-      set = new Set();
-      this.memberProperties.set(jid, set);
-    }
-    set.add(property);
+    addToSet(this.memberProperties, normalizeJid(senderId), property);
+  }
+
+  private addMemberPersona(senderId: string, persona: PersonaId): void {
+    addToSet(this.memberPersonas, normalizeJid(senderId), persona);
   }
 
   /** Apply incremental group.v2.participants webhook. */
@@ -163,6 +191,7 @@ export class MembershipCache {
     );
     const participants = identityGroups.flat();
     const property = getGroupProperty(groupId);
+    const persona = getGroupPersona(groupId);
 
     if (type.includes("leave") || type.includes("remove")) {
       // Safer to full-refresh — member may still be in another allowlisted group
@@ -173,6 +202,7 @@ export class MembershipCache {
       for (const jids of identityGroups) linkIdentities(this.linkedIds, jids);
       for (const id of participants) {
         this.members.add(id);
+        this.addMemberPersona(id, persona);
         if (property) this.addMemberProperty(id, property);
       }
     }
