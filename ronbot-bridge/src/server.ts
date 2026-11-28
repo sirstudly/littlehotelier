@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { nameBotMentions, rememberBotIds } from "./botIdentity.js";
+import { nameBotMentions, rememberBotIds, unmentionBotIds } from "./botIdentity.js";
 import {
   config,
   getGroupPersona,
@@ -184,7 +184,11 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
 
   const chatId = normalizeJid(msg.chatId);
   const senderId = normalizeJid(msg.senderId);
-  const transcriptBody = msg.body || (msg.hasMedia ? "[image]" : "");
+  const transcriptBody = msg.body
+    ? nameBotMentions(msg.body)
+    : msg.hasMedia
+      ? "[image]"
+      : "";
 
   // Always record inbound into transcript for allowlisted groups / authorized DMs
   const trackGroup = msg.isGroup && isAllowlistedGroup(chatId);
@@ -299,12 +303,14 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
     const answer = await askRonbot(chatKey, persona, prompt, images, {
       // Bound to this turn's chat: the model cannot choose another recipient.
       sendImage: async (image) => {
-        const messageId = await waha.sendImage(chatId, image);
+        const caption = image.caption ? unmentionBotIds(image.caption) : undefined;
+        const safeImage = { ...image, ...(caption ? { caption } : {}) };
+        const messageId = await waha.sendImage(chatId, safeImage);
         // Record as a bot message so replying to the image counts as a follow-up.
         transcript.append(chatKey, {
           at: Date.now(),
           senderId: "ronbot",
-          body: image.caption ? `[image sent] ${image.caption}` : "[image sent]",
+          body: safeImage.caption ? `[image sent] ${safeImage.caption}` : "[image sent]",
           fromMe: true,
           messageId,
         });
@@ -315,7 +321,7 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
       console.log(`silence NO_REPLY chat=${chatId} from=${senderId}`);
       return;
     }
-    const chunks = chunkWhatsAppText(answer);
+    const chunks = chunkWhatsAppText(unmentionBotIds(answer));
     let lastId: string | undefined;
     for (const chunk of chunks) {
       lastId = await waha.sendText(chatId, chunk);

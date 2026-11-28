@@ -1,3 +1,4 @@
+import { nameBotMentions } from "./botIdentity.js";
 import { config, normalizeJid } from "./env.js";
 import { normalizeMessagePayload, type WahaMessagePayload } from "./waha/types.js";
 
@@ -15,7 +16,7 @@ const EXCHANGE_TEXT_MAX = 300;
 export function transcriptEntryFromPayload(p: WahaMessagePayload): TranscriptEntry | null {
   const msg = normalizeMessagePayload(p);
   if (!msg) return null;
-  const body = msg.body || (p.hasMedia ? "[image]" : "");
+  const body = msg.body ? nameBotMentions(msg.body) : p.hasMedia ? "[image]" : "";
   if (!body) return null;
   return {
     at: msg.timestampMs,
