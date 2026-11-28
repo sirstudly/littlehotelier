@@ -24,11 +24,14 @@ export const PERSONAS: Record<PersonaId, PersonaDefinition> = {
 };
 
 /**
- * Built-in tools the `events` persona may use. Web only: no shell, file, edit,
- * grep, task (subagents), or MCP tools. Passed as an allowlist, so future
- * platform tools stay off unless added here.
+ * Built-in tools the `events` persona may use: web search/fetch, image
+ * generation, and the `mcp` capability group. `mcp` is required for the
+ * per-turn `send_image` custom tool; no `mcpServers` are configured for this
+ * persona, so `send_image` is the only tool in that family. No shell, file,
+ * edit, grep, or task (subagent) tools. Passed as an allowlist (verified
+ * enforced for local agents), so future platform tools stay off unless added here.
  */
-export const EVENTS_TOOLS = ["webSearch", "webFetch"] as const;
+export const EVENTS_TOOLS = ["webSearch", "webFetch", "generateImage", "mcp"] as const;
 
 export interface AgentBuildInputs {
   apiKey?: string;
@@ -57,8 +60,8 @@ export function buildAgentOptions(
   if (persona === "events") {
     return {
       ...base,
-      // Web tools only; MCP is off because "mcp" is not in the allowlist and no
-      // mcpServers are configured. Sandbox cwd keeps file reads away from the repo.
+      // Web + image tools. "mcp" only admits the per-turn send_image custom tool
+      // because no mcpServers are configured. Sandbox cwd keeps file access off the repo.
       tools: [...EVENTS_TOOLS],
       local: {
         cwd: inputs.eventsSandboxDir,

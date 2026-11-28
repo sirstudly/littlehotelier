@@ -293,7 +293,21 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
     console.log(
       `handling ${reason} persona=${persona} chat=${chatId}${chatKey !== chatId ? ` key=${chatKey}` : ""} from=${senderId} requester=${requester?.alias ?? "unknown"}${images?.length ? " images=1" : ""}${restartLines.length ? " history=reloaded" : ""}`,
     );
-    const answer = await askRonbot(chatKey, persona, prompt, images);
+    const answer = await askRonbot(chatKey, persona, prompt, images, {
+      // Bound to this turn's chat: the model cannot choose another recipient.
+      sendImage: async (image) => {
+        const messageId = await waha.sendImage(chatId, image);
+        // Record as a bot message so replying to the image counts as a follow-up.
+        transcript.append(chatKey, {
+          at: Date.now(),
+          senderId: "ronbot",
+          body: image.caption ? `[image sent] ${image.caption}` : "[image sent]",
+          fromMe: true,
+          messageId,
+        });
+        return messageId;
+      },
+    });
     if (isNoReply(answer)) {
       console.log(`silence NO_REPLY chat=${chatId} from=${senderId}`);
       return;

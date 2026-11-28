@@ -2,6 +2,16 @@
  * Offline smoke: trigger policy + transcript + JID normalize (no WAHA / Cursor).
  * Run: npx tsx scripts/smoke-triggers.ts
  */
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { rememberBotIds } from "../src/botIdentity.js";
 import { MembershipCache } from "../src/membership.js";
 import { TranscriptStore } from "../src/transcript.js";
@@ -607,10 +617,14 @@ const { transcriptEntryFromPayload } = await import("../src/transcript.js");
   assert(mcpEnvCalls === 0, "events never reads MCP env");
   assert(!("mcpServers" in evOpts), "events has no mcpServers");
   assert(
-    JSON.stringify(evOpts.tools) === JSON.stringify(["webSearch", "webFetch"]),
-    "events tools are web search and fetch only",
+    JSON.stringify(evOpts.tools) ===
+      JSON.stringify(["webSearch", "webFetch", "generateImage", "mcp"]),
+    "events tools: web, image generation, and mcp (custom send_image only)",
   );
-  assert(JSON.stringify([...EVENTS_TOOLS]) === JSON.stringify(["webSearch", "webFetch"]), "EVENTS_TOOLS");
+  assert(JSON.stringify([...EVENTS_TOOLS]) === JSON.stringify(evOpts.tools), "EVENTS_TOOLS");
+  for (const banned of ["shell", "read", "edit", "grep", "glob", "ls", "task", "delete"]) {
+    assert(!(evOpts.tools ?? []).includes(banned), `events tools exclude ${banned}`);
+  }
   assert(evOpts.local?.cwd === "/tmp/ronbot-events-smoke", "events cwd is the sandbox, not the repo");
 
   const opsOpts = buildAgentOptions("ops", inputs());
@@ -625,6 +639,213 @@ const { transcriptEntryFromPayload } = await import("../src/transcript.js");
     "events prompt does not reference hostel tooling",
   );
   assert(PERSONAS.events.systemPrompt.includes("NO_REPLY"), "events prompt keeps silence contract");
+  assert(
+    PERSONAS.events.systemPrompt.includes("send_image") &&
+      PERSONAS.events.systemPrompt.includes("generateImage"),
+    "events prompt explains drawing and sending pictures",
+  );
+  assert(PERSONAS.ops.systemPrompt.includes("send_image"), "ops prompt covers send_image");
+}
+
+// --- Image sending: send_image tool, validation, tracking, WAHA payload ---
+{
+  const {
+    buildSendImageTool,
+    extractGeneratedImagePath,
+    GeneratedFiles,
+    resolveOutboundImage,
+    sniffImageMime,
+  } = await import("../src/agent/sendImageTool.js");
+  const { WahaClient } = await import("../src/waha/client.js");
+
+  const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4, 5, 6, 7, 8]);
+  const dir = mkdtempSync(path.join(os.tmpdir(), "ronbot-img-smoke-"));
+  try {
+    assert(sniffImageMime(PNG) === "image/png", "sniff png");
+    assert(sniffImageMime(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0])) === "image/jpeg", "sniff jpeg");
+    assert(sniffImageMime(Buffer.from("GIF89a....")) === "image/gif", "sniff gif");
+    assert(sniffImageMime(Buffer.from("RIFF\0\0\0\0WEBPVP8 ")) === "image/webp", "sniff webp");
+    assert(sniffImageMime(Buffer.from("just some text")) === undefined, "sniff rejects text");
+
+    // extractGeneratedImagePath: observed completed generateImage shape only.
+    const doneEvent = {
+      type: "tool_call",
+      name: "generateImage",
+      status: "completed",
+      result: { status: "success", value: { filePath: "/x/sheep.jpg" } },
+    };
+    assert(extractGeneratedImagePath(doneEvent) === "/x/sheep.jpg", "extract generated path");
+    assert(extractGeneratedImagePath({ ...doneEvent, status: "running" }) === undefined, "running ignored");
+    assert(
+      extractGeneratedImagePath({ ...doneEvent, result: { status: "error", value: {} } }) === undefined,
+      "failed generateImage ignored",
+    );
+    assert(extractGeneratedImagePath({ ...doneEvent, name: "shell" }) === undefined, "other tools ignored");
+    assert(extractGeneratedImagePath(null) === undefined, "null event ignored");
+
+    // Validation
+    const good = path.join(dir, "sheep.png");
+    writeFileSync(good, PNG);
+    const generated = new GeneratedFiles();
+    await generated.add(good);
+    const allowed = (real: string) => generated.has(real);
+
+    const ok = await resolveOutboundImage(good, allowed);
+    assert(ok.ok && ok.image.mimeType === "image/png", "tracked png is accepted");
+    assert(
+      ok.ok && Buffer.from(ok.image.data, "base64").equals(PNG) && ok.image.filename === "sheep.png",
+      "image bytes and filename preserved",
+    );
+
+    const bad = async (p: unknown, isAllowed = allowed, max?: number) =>
+      (await resolveOutboundImage(p, isAllowed, max)).ok === false;
+
+    assert(await bad("sheep.png"), "relative path rejected");
+    assert(await bad(undefined), "missing path rejected");
+    assert(await bad(path.join(dir, "missing.png")), "missing file rejected");
+
+    const untracked = path.join(dir, "other.png");
+    writeFileSync(untracked, PNG);
+    assert(await bad(untracked), "untracked file rejected");
+    assert(await bad(path.join(dir, "..", path.basename(dir), "other.png")), "traversal to untracked rejected");
+
+    const link = path.join(dir, "link.png");
+    symlinkSync(untracked, link);
+    assert(await bad(link), "symlink to untracked file rejected");
+    const linkToGood = path.join(dir, "link-good.png");
+    symlinkSync(good, linkToGood);
+    assert(!(await bad(linkToGood)), "symlink to tracked file resolves to the tracked file");
+
+    const wrongExt = path.join(dir, "data.txt");
+    writeFileSync(wrongExt, PNG);
+    await generated.add(wrongExt);
+    assert(await bad(wrongExt), "non-image extension rejected even if tracked");
+
+    const fake = path.join(dir, "fake.png");
+    writeFileSync(fake, "not really a png");
+    await generated.add(fake);
+    assert(await bad(fake), "text renamed .png rejected by magic bytes");
+
+    const empty = path.join(dir, "empty.png");
+    writeFileSync(empty, "");
+    await generated.add(empty);
+    assert(await bad(empty), "empty file rejected");
+    assert(await bad(good, allowed, 4), "oversize file rejected");
+
+    // GeneratedFiles pruning: per-chat cap and TTL delete only tracked files.
+    {
+      let t = 0;
+      const gf = new GeneratedFiles(1000, 2, () => t);
+      const mk = (name: string) => {
+        const p = path.join(dir, name);
+        writeFileSync(p, PNG);
+        return p;
+      };
+      const f1 = mk("p1.png");
+      const f2 = mk("p2.png");
+      const f3 = mk("p3.png");
+      const bystander = mk("bystander.png");
+      await gf.add(f1);
+      t = 10;
+      await gf.add(f2);
+      t = 20;
+      await gf.add(f3);
+      assert(gf.size() === 2 && !existsSync(f1) && existsSync(f2) && existsSync(f3), "overflow evicts and deletes oldest");
+      t = 5000;
+      await gf.add(mk("p4.png"));
+      assert(!existsSync(f2) && !existsSync(f3), "expired files are deleted");
+      assert(existsSync(bystander), "untracked files are never deleted");
+    }
+
+    // Tool: bound sender, per-turn cap, audit-safe errors
+    {
+      const sent: Array<{ filename: string; caption?: string; mimeType: string }> = [];
+      let failNext = false;
+      const tools = buildSendImageTool({
+        generated,
+        waitMs: 0,
+        maxPerTurn: 2,
+        send: async (image) => {
+          if (failNext) {
+            failNext = false;
+            throw new Error("boom");
+          }
+          sent.push(image);
+          return "msg-1";
+        },
+      });
+      assert(Object.keys(tools).join() === "send_image", "only send_image is exposed");
+      const exec = async (args: Record<string, string>) =>
+        (await tools.send_image.execute(args, {} as never)) as {
+          isError?: boolean;
+          content: Array<{ text: string }>;
+        };
+      const props = (tools.send_image.inputSchema as { properties: Record<string, unknown> }).properties;
+      assert(!("chatId" in props) && !("to" in props), "model cannot choose a recipient");
+
+      const r1 = await exec({ path: good, caption: "x".repeat(900) });
+      assert(!r1.isError && sent.length === 1, "first send succeeds");
+      assert(sent[0].caption?.length === 500, "caption capped at 500 chars");
+      const rUntracked = await exec({ path: untracked });
+      assert(rUntracked.isError === true && sent.length === 1, "untracked path refused, nothing sent");
+      failNext = true;
+      const rFail = await exec({ path: good });
+      assert(rFail.isError === true && sent.length === 1, "send failure reported as error");
+      assert(!/boom/.test(rFail.content[0].text), "internal error text is not leaked to the model");
+      const r2 = await exec({ path: good });
+      assert(!r2.isError && sent.length === 2, "failed sends do not count toward the cap");
+      const r3 = await exec({ path: good });
+      assert(r3.isError === true && sent.length === 2, "per-turn cap enforced");
+    }
+
+    // WahaClient.sendImage payload
+    {
+      const realFetch = globalThis.fetch;
+      let captured: { url: string; init: RequestInit } | undefined;
+      let status = 200;
+      globalThis.fetch = (async (url: string, init: RequestInit) => {
+        captured = { url, init };
+        return new Response(JSON.stringify({ id: "true_123@c.us_ABC" }), { status });
+      }) as typeof fetch;
+      try {
+        const waha = new WahaClient("http://waha.test", "key123", "default");
+        const id = await waha.sendImage("447700900001@s.whatsapp.net", {
+          data: "QUJD",
+          mimeType: "image/png",
+          filename: "a.png",
+          caption: "hi",
+        });
+        assert(id === "true_123@c.us_ABC", "sendImage returns the message id");
+        assert(captured?.url === "http://waha.test/api/sendImage", "sendImage endpoint");
+        const body = JSON.parse(String(captured?.init.body));
+        assert(
+          body.session === "default" &&
+            body.chatId === "447700900001@c.us" &&
+            body.caption === "hi" &&
+            body.file.mimetype === "image/png" &&
+            body.file.filename === "a.png" &&
+            body.file.data === "QUJD",
+          "sendImage payload shape",
+        );
+        assert(
+          (captured?.init.headers as Record<string, string>)["X-Api-Key"] === "key123",
+          "sendImage sends the API key",
+        );
+        status = 500;
+        let threw = false;
+        try {
+          await waha.sendImage("1@c.us", { data: "QUJD", mimeType: "image/png", filename: "a.png" });
+        } catch (err) {
+          threw = /WAHA sendImage 500/.test(String(err));
+        }
+        assert(threw, "sendImage throws on non-2xx");
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 console.log("smoke-triggers: ok");

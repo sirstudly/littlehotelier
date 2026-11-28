@@ -11,6 +11,14 @@ export interface DownloadedImage {
   mimeType: string;
 }
 
+/** Image bytes (base64) ready to send to a chat. */
+export interface OutboundImage {
+  data: string;
+  mimeType: string;
+  filename: string;
+  caption?: string;
+}
+
 export class WahaClient {
   constructor(
     private readonly baseUrl = config.wahaBaseUrl,
@@ -88,6 +96,37 @@ export class WahaClient {
     if (!res.ok) {
       const body = await res.text().catch(() => "");
       throw new Error(`WAHA sendText ${res.status}: ${body.slice(0, 500)}`);
+    }
+    try {
+      const data = (await res.json()) as { id?: string; key?: { id?: string } };
+      return data.id ?? data.key?.id;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Send an image (base64) to a chat. Returns the WAHA message id when available.
+   * WAHA `file` accepts `data` (base64) or `url`; we only ever send bytes we validated.
+   */
+  async sendImage(chatId: string, image: OutboundImage): Promise<string | undefined> {
+    const res = await fetch(`${this.baseUrl}/api/sendImage`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify({
+        session: this.session,
+        chatId: normalizeJid(chatId),
+        file: {
+          mimetype: image.mimeType,
+          filename: image.filename,
+          data: image.data,
+        },
+        ...(image.caption ? { caption: image.caption } : {}),
+      }),
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      throw new Error(`WAHA sendImage ${res.status}: ${body.slice(0, 500)}`);
     }
     try {
       const data = (await res.json()) as { id?: string; key?: { id?: string } };

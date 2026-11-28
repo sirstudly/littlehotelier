@@ -109,15 +109,29 @@ Each allowlisted group has a **persona** that decides the agent's tools and syst
 | Persona | Who | Tools | Working directory |
 |---------|-----|-------|-------------------|
 | `ops` | Hostel staff groups | `ronbot-ops` MCP (Cloudbeds, jobs, logs, SQL) | repo root |
-| `events` | Events group; members with no ops group | Web search and web fetch only (`webSearch`, `webFetch`). No MCP, shell, file, or subagent tools | empty sandbox (`RONBOT_EVENTS_SANDBOX_DIR`, default `$TMPDIR/ronbot-events`) |
+| `events` | Events group; members with no ops group | Web search, web fetch, `generateImage`, and the `mcp` group (which only carries the custom `send_image` tool; no MCP servers are configured). No ops MCP, shell, file, or subagent tools | empty sandbox (`RONBOT_EVENTS_SANDBOX_DIR`, default `$TMPDIR/ronbot-events`) |
 
 - **Groups** always use their own persona.
 - **Direct messages** use the sender's persona. If the sender is in any `ops` group, they get `ops` (ops wins). Otherwise, an events-group member gets `events`.
 - Persona is read from `groups.json` only. If `RONBOT_WHATSAPP_GROUPS` is set, it replaces `groups.json` and every group is `ops`.
 - `events` prompts omit hostel context lines (`DefaultProperty`, `Requester`).
-- Images still go to both personas, since they are sent as message input, not as a tool.
+- Incoming images go to both personas, since they are sent as message input, not as a tool.
 
 Persona definitions: [`src/agent/personas.ts`](src/agent/personas.ts) (`buildAgentOptions`) and [`src/agent/personas/eventsPrompt.ts`](src/agent/personas/eventsPrompt.ts).
+
+### Sending images ("draw me a sheep")
+
+Every persona can send images back to the chat that asked. The agent calls `generateImage`, then a per-turn custom tool `send_image` ([`src/agent/sendImageTool.ts`](src/agent/sendImageTool.ts)), which posts via WAHA `POST /api/sendImage`.
+
+Guard rails (enforced in code, not just the prompt):
+
+- **Recipient is bound to the turn.** `send_image` has no chat parameter; it always sends to the chat that triggered the turn.
+- **Only files `generateImage` produced in this chat.** The bridge tracks paths from completed `generateImage` stream events and sends only an exact real-path match (symlinks and `..` resolved). Arbitrary files, URLs, and base64 input are refused.
+- **Validated content.** Absolute path, extension in png/jpg/jpeg/webp/gif, magic-byte check (sniffed type wins), non-empty, at most 8 MB.
+- **Limits.** At most 3 images per turn. Tracked files expire after 24 hours and only the newest 20 per chat are kept; expired and evicted tracked files are deleted from disk.
+- **Audit.** Each send, refusal, and failure is logged with persona and chat.
+
+`generateImage` writes under `~/.cursor/projects/<slug of cwd>/assets/` (in Docker, `/home/node/.cursor/...`). That directory is outside the agent's working directory, so no extra volume or env var is needed; files are removed by the pruning above.
 
 ### Requester ("email me")
 

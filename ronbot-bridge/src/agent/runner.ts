@@ -3,17 +3,44 @@ import {
   Agent,
   Cursor,
   CursorAgentError,
+  type Run,
   type SDKAgent,
   type SDKImage,
 } from "@cursor/sdk";
 import { config, type PersonaId } from "../env.js";
+import type { OutboundImage } from "../waha/client.js";
 import { buildAgentOptions, PERSONAS } from "./personas.js";
+import {
+  buildSendImageTool,
+  extractGeneratedImagePath,
+  GeneratedFiles,
+} from "./sendImageTool.js";
 
 interface ChatAgent {
   agent: SDKAgent;
   busy: boolean;
   /** True after the first successful send that included the persona's system prompt. */
   primed: boolean;
+  /** Files this agent's generateImage produced; the only files send_image may send. */
+  generated: GeneratedFiles;
+}
+
+/** Per-turn hooks supplied by the server, bound to the chat that triggered the turn. */
+export interface TurnHooks {
+  /** Send an image to the triggering chat (returns the WAHA message id). */
+  sendImage?: (image: OutboundImage) => Promise<string | undefined>;
+}
+
+/** Record every file `generateImage` reports while the run streams. */
+async function trackGeneratedImages(run: Run, generated: GeneratedFiles): Promise<void> {
+  try {
+    for await (const event of run.stream()) {
+      const filePath = extractGeneratedImagePath(event);
+      if (filePath) await generated.add(filePath);
+    }
+  } catch (err) {
+    console.warn("generated-image tracking stopped", err);
+  }
 }
 
 const agents = new Map<string, ChatAgent>();
@@ -109,7 +136,7 @@ async function getOrCreateAgent(chatId: string, persona: PersonaId): Promise<SDK
       mcpEnv,
     }),
   );
-  agents.set(key, { agent, busy: false, primed: false });
+  agents.set(key, { agent, busy: false, primed: false, generated: new GeneratedFiles() });
   return agent;
 }
 
@@ -118,6 +145,7 @@ export async function askRonbot(
   persona: PersonaId,
   userPrompt: string,
   images?: SDKImage[],
+  hooks?: TurnHooks,
 ): Promise<string> {
   const key = agentKey(chatId, persona);
   const slot = agents.get(key);
@@ -132,10 +160,33 @@ export async function askRonbot(
     const messageText = entry.primed
       ? userPrompt
       : `${PERSONAS[persona].systemPrompt}\n\n---\n\n${userPrompt}`;
+    // Fresh per turn: send_image is bound to this turn's chat, so the model can never
+    // pick a recipient. Applied for every persona (events needs "mcp" in its allowlist).
+    const sendImage = hooks?.sendImage;
+    const customTools = sendImage
+      ? buildSendImageTool({
+          generated: entry.generated,
+          send: sendImage,
+          label: `persona=${persona} chat=${chatId}`,
+        })
+      : undefined;
     const run = await agent.send(
       images?.length ? { text: messageText, images } : messageText,
+      customTools ? { local: { customTools } } : undefined,
     );
+    // Consume the event stream concurrently so generateImage results are tracked
+    // before the model calls send_image.
+    const streamDone = trackGeneratedImages(run, entry.generated);
     const result = await run.wait();
+    // The stream normally closes with the run; never let it block the reply.
+    let streamTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      streamDone,
+      new Promise<void>((resolve) => {
+        streamTimer = setTimeout(resolve, 5_000);
+      }),
+    ]);
+    if (streamTimer) clearTimeout(streamTimer);
     if (result.status === "error") {
       const detail = result.error?.message ?? result.result ?? "(no error detail)";
       const code = result.error?.code ? ` [${result.error.code}]` : "";
