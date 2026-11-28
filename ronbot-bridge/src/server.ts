@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { rememberBotIds } from "./botIdentity.js";
+import { nameBotMentions, rememberBotIds } from "./botIdentity.js";
 import {
   config,
   getGroupPersona,
@@ -261,7 +261,7 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
           ]
         : [];
     const latestLines = [
-      msg.body || "(no caption)",
+      msg.body ? nameBotMentions(msg.body) : "(no caption)",
       images?.length
         ? `Attached image: ${images[0]!.mimeType} (screenshot from WhatsApp)`
         : null,
@@ -274,6 +274,9 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
     const prompt = [
       `WhatsApp ${msg.isGroup ? "group" : "DM"} chatId=${chatId}`,
       `Trigger=${reason}`,
+      ...(reason === "mention"
+        ? ["Addressed=yes (someone @-tagged you in this message; you must reply to it, not NO_REPLY)"]
+        : []),
       `From=${senderId}`,
       `Today=${new Date().toLocaleDateString("en-CA", { timeZone: "Europe/London" })}`,
       ...(hostelContext ? [requesterContextLine(requester)] : []),

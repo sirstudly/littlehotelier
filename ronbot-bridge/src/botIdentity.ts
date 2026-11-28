@@ -28,6 +28,16 @@ export function getBotUserParts(): ReadonlySet<string> {
   return botUserParts;
 }
 
+/**
+ * Rewrite WhatsApp mentions of the bot (`@72860580212837`, `@447337390624`) to `@ronbot`
+ * so the model can see the message is addressed to it. Other mentions are left alone.
+ */
+export function nameBotMentions(text: string): string {
+  return text.replace(/@(\d{5,})/g, (match, digits: string) =>
+    isBotId(digits) || botUserParts.has(digits) ? "@ronbot" : match,
+  );
+}
+
 /** True if `id` is the bot (phone, LID, or bare numeric user part). */
 export function isBotId(id: string): boolean {
   const jid = normalizeJid(id.trim());
