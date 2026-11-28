@@ -95,6 +95,18 @@ export class MembershipCache {
     )[0];
   }
 
+  /**
+   * JID for the digits of an `@<digits>` tag, if they belong to a known participant
+   * (LID or phone). Undefined for unknown numbers.
+   */
+  resolveMentionJid(digits: string): string | undefined {
+    for (const suffix of ["@lid", "@c.us"]) {
+      const jid = `${digits}${suffix}`;
+      if (this.members.has(jid)) return jid;
+    }
+    return undefined;
+  }
+
   /** Other identities (phone / LID) seen for the same participant; excludes `senderId`. */
   getLinkedIds(senderId: string): string[] {
     return [...(this.linkedIds.get(normalizeJid(senderId)) ?? [])];

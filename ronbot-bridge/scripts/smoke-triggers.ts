@@ -848,4 +848,81 @@ const { transcriptEntryFromPayload } = await import("../src/transcript.js");
   }
 }
 
+// Outbound mentions: known tags become real mentions, bot id → ronbot, unknown ids dropped
+{
+  const { prepareOutboundText } = await import("../src/outboundMentions.js");
+  const known = new Map([["11122233344455", "11122233344455@lid"]]);
+  const resolve = (d: string) => known.get(d);
+
+  const a = prepareOutboundText("My bad @11122233344455 — payroll ate your ping", resolve);
+  assert(a.text === "My bad @11122233344455 — payroll ate your ping", "known tag stays in text");
+  assert(
+    a.mentions.length === 1 && a.mentions[0] === "11122233344455@lid",
+    "known tag becomes a mention jid",
+  );
+  assert(a.unresolved.length === 0, "known tag is not reported as unresolved");
+
+  const dup = prepareOutboundText("@11122233344455 and again @11122233344455", resolve);
+  assert(dup.mentions.length === 1, "duplicate tags dedupe to one mention");
+
+  const bot = prepareOutboundText("speedrun mode @99900011122233 all day", resolve);
+  assert(
+    bot.text === "speedrun mode ronbot all day" && bot.mentions.length === 0 && bot.unresolved.length === 0,
+    "bot id → ronbot",
+  );
+
+  // Unknown ids are deliberately left raw (visible for debugging) and reported
+  const unknown = prepareOutboundText("hello @55566677788899, welcome @55566677788899", resolve);
+  assert(
+    unknown.text === "hello @55566677788899, welcome @55566677788899" &&
+      unknown.mentions.length === 0 &&
+      unknown.unresolved.length === 1 &&
+      unknown.unresolved[0] === "55566677788899",
+    "unknown tag stays raw and is reported once",
+  );
+
+  const mixed = prepareOutboundText("@11122233344455 meet @55566677788899", resolve);
+  assert(
+    mixed.mentions.length === 1 && mixed.unresolved.length === 1,
+    "mixed known and unknown tags are split correctly",
+  );
+
+  const none = prepareOutboundText("no tags @ronbot here 12345", resolve);
+  assert(
+    none.text === "no tags @ronbot here 12345" && none.mentions.length === 0 && none.unresolved.length === 0,
+    "other text untouched",
+  );
+
+  // MembershipCache.resolveMentionJid: LID first, then phone, else undefined
+  const mc = new MembershipCache({} as never);
+  (mc as unknown as { members: Set<string> }).members = new Set([
+    "11122233344455@lid",
+    "447700900001@c.us",
+  ]);
+  assert(mc.resolveMentionJid("11122233344455") === "11122233344455@lid", "resolve LID member");
+  assert(mc.resolveMentionJid("447700900001") === "447700900001@c.us", "resolve phone member");
+  assert(mc.resolveMentionJid("99999999999") === undefined, "unknown digits do not resolve");
+
+  // WahaClient.sendText payload: mentions only when provided
+  const { WahaClient } = await import("../src/waha/client.js");
+  const realFetch = globalThis.fetch;
+  let body: Record<string, unknown> = {};
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    body = JSON.parse(String(init.body));
+    return new Response(JSON.stringify({ id: "msg1" }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const waha = new WahaClient("http://waha.test", "key123", "default");
+    await waha.sendText("120363999999999999@g.us", "hi @11122233344455", ["11122233344455@lid"]);
+    assert(
+      Array.isArray(body.mentions) && (body.mentions as string[])[0] === "11122233344455@lid",
+      "sendText sends mentions",
+    );
+    await waha.sendText("120363999999999999@g.us", "hi");
+    assert(!("mentions" in body), "sendText omits mentions when none");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+
 console.log("smoke-triggers: ok");

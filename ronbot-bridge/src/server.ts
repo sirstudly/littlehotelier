@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { nameBotMentions, rememberBotIds, unmentionBotIds } from "./botIdentity.js";
+import { nameBotMentions, rememberBotIds } from "./botIdentity.js";
+import { prepareOutboundText } from "./outboundMentions.js";
 import {
   config,
   getGroupPersona,
@@ -303,7 +304,16 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
     const answer = await askRonbot(chatKey, persona, prompt, images, {
       // Bound to this turn's chat: the model cannot choose another recipient.
       sendImage: async (image) => {
-        const caption = image.caption ? unmentionBotIds(image.caption) : undefined;
+        // Captions can't carry real tags, so any `@<digits>` stays raw (bot id becomes `ronbot`).
+        const preparedCaption = image.caption
+          ? prepareOutboundText(image.caption, (d) => membership.resolveMentionJid(d))
+          : undefined;
+        if (preparedCaption && (preparedCaption.mentions.length || preparedCaption.unresolved.length)) {
+          console.warn(
+            `raw @id in image caption chat=${chatId} known=${preparedCaption.mentions.join(",") || "-"} unknown=${preparedCaption.unresolved.join(",") || "-"}`,
+          );
+        }
+        const caption = preparedCaption?.text;
         const safeImage = { ...image, ...(caption ? { caption } : {}) };
         const messageId = await waha.sendImage(chatId, safeImage);
         // Record as a bot message so replying to the image counts as a follow-up.
@@ -321,19 +331,41 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
       console.log(`silence NO_REPLY chat=${chatId} from=${senderId}`);
       return;
     }
-    const chunks = chunkWhatsAppText(unmentionBotIds(answer));
     let lastId: string | undefined;
-    for (const chunk of chunks) {
-      lastId = await waha.sendText(chatId, chunk);
+    let sentAny = false;
+    for (const chunk of chunkWhatsAppText(answer)) {
+      // Known participants' `@<digits>` tags become real WhatsApp mentions and the bot's own id
+      // becomes `ronbot`. Any other `@<digits>` is deliberately left raw (and logged) so a bad
+      // tag is visible and can be traced.
+      const prepared = prepareOutboundText(chunk, (d) => membership.resolveMentionJid(d));
+      if (!prepared.text) continue;
+      if (prepared.unresolved.length > 0) {
+        console.warn(
+          `unresolved @id in reply chat=${chatId} from=${senderId} ids=${prepared.unresolved.join(",")}`,
+        );
+      }
+      try {
+        lastId = await waha.sendText(chatId, prepared.text, prepared.mentions);
+      } catch (err) {
+        if (prepared.mentions.length === 0) throw err;
+        // WAHA rejected the mentions (e.g. LID ids unsupported): resend the same text without
+        // them, so the tags show as raw ids rather than the reply being lost.
+        console.warn(
+          `sendText with mentions failed chat=${chatId} mentions=${prepared.mentions.join(",")}; resending without mentions`,
+          err,
+        );
+        lastId = await waha.sendText(chatId, prepared.text);
+      }
+      sentAny = true;
       transcript.append(chatKey, {
         at: Date.now(),
         senderId: "ronbot",
-        body: chunk,
+        body: prepared.text,
         fromMe: true,
         messageId: lastId,
       });
     }
-    transcript.markBotReply(chatKey, lastId, senderId);
+    if (sentAny) transcript.markBotReply(chatKey, lastId, senderId);
   } catch (err) {
     console.error("handle failed", err);
     try {

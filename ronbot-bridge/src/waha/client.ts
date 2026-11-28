@@ -83,7 +83,12 @@ export class WahaClient {
   }
 
   /** Returns WAHA message id when the API includes one (for reply-to follow-ups). */
-  async sendText(chatId: string, text: string): Promise<string | undefined> {
+  /** `mentions`: JIDs of participants whose `@<digits>` token appears in `text` (real WhatsApp tags). */
+  async sendText(
+    chatId: string,
+    text: string,
+    mentions: string[] = [],
+  ): Promise<string | undefined> {
     const res = await fetch(`${this.baseUrl}/api/sendText`, {
       method: "POST",
       headers: this.headers(),
@@ -91,6 +96,7 @@ export class WahaClient {
         session: this.session,
         chatId: normalizeJid(chatId),
         text,
+        ...(mentions.length > 0 ? { mentions } : {}),
       }),
     });
     if (!res.ok) {
