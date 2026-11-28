@@ -7,7 +7,6 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -35,6 +34,7 @@ import com.macbackpackers.beans.cloudbeds.responses.ActivityLogEntry;
 import com.macbackpackers.beans.cloudbeds.responses.Customer;
 import com.macbackpackers.beans.cloudbeds.responses.Reservation;
 import com.macbackpackers.dao.WordPressDAO;
+import com.macbackpackers.exceptions.UnrecoverableFault;
 import com.macbackpackers.scrapers.CloudbedsScraper;
 
 /**
@@ -49,6 +49,14 @@ public class ActivityLogSyncService {
     private static final Logger LOGGER = LoggerFactory.getLogger( ActivityLogSyncService.class );
 
     static final String OPTION_SYNCED_TO = "hbo_cloudbeds_activity_log_synced_to";
+
+    /**
+     * Comma-separated half-hour slot starts (UTC) that Cloudbeds failed to return (HTTP 500). They are
+     * skipped so the rest of the window still syncs, and retried on every later run until they succeed.
+     */
+    static final String OPTION_FAILED_SLOTS = "hbo_cloudbeds_activity_log_failed_slots";
+
+    private static final Duration HALF_HOUR = Duration.ofMinutes( 30 );
 
     /** How far back the first sync (no watermark) looks. */
     static final Duration BOOTSTRAP_LOOKBACK = Duration.ofHours( 24 );
@@ -79,11 +87,13 @@ public class ActivityLogSyncService {
 
     /**
      * Fetches the activity log from the watermark (or {@link #BOOTSTRAP_LOOKBACK} ago) up to the
-     * last half-hour boundary, refreshes every referenced reservation and closes removed ones.
+     * last half-hour boundary, one half-hour slot at a time. Slots Cloudbeds fails to return are
+     * skipped and kept in {@link #OPTION_FAILED_SLOTS} for retry; the websocket listener covers their
+     * bookings in the meantime. Refreshes every referenced reservation and closes removed ones.
      * The watermark only advances when every reservation was refreshed.
      *
      * @param webClient web client instance to use
-     * @throws IOException if the activity log could not be read
+     * @throws IOException if the activity log could not be read (eg. every slot in this run failed)
      */
     public void sync( WebClient webClient ) throws IOException {
         Instant now = clock.instant();
@@ -93,16 +103,31 @@ public class ActivityLogSyncService {
             start = floorToHalfHour( now.minus( BOOTSTRAP_LOOKBACK ) );
             LOGGER.info( "Activity log sync: no watermark, starting from {}", start );
         }
-        if ( false == start.isBefore( end ) ) {
+        List<Instant> retrySlots = readFailedSlots();
+        if ( false == start.isBefore( end ) && retrySlots.isEmpty() ) {
             LOGGER.info( "Activity log sync: already synced to {}", start );
             return;
         }
 
         List<ActivityLogEntry> entries = new ArrayList<>();
-        for ( Instant[] chunk : dayChunks( start, end ) ) {
-            List<ActivityLogEntry> chunkEntries = scraper.getActivityLog( webClient, chunk[0], chunk[1] );
-            LOGGER.info( "Activity log sync: {} event(s) between {} and {}", chunkEntries.size(), chunk[0], chunk[1] );
-            entries.addAll( chunkEntries );
+        List<Instant> failedSlots = new ArrayList<>();
+        for ( Instant slot : retrySlots ) {
+            if ( false == fetchSlot( webClient, slot, entries ) ) {
+                failedSlots.add( slot );
+            }
+        }
+        int freshSlots = 0;
+        int freshFailures = 0;
+        for ( Instant slot = start; slot.isBefore( end ); slot = slot.plus( HALF_HOUR ) ) {
+            freshSlots++;
+            if ( false == fetchSlot( webClient, slot, entries ) ) {
+                freshFailures++;
+                failedSlots.add( slot );
+            }
+        }
+        if ( freshSlots > 0 && freshFailures == freshSlots ) {
+            // a systemic outage rather than a bad slot: don't move the watermark past it
+            throw new IOException( "Activity log unavailable for all " + freshSlots + " slot(s) from " + start );
         }
 
         SyncPlan plan = plan( entries );
@@ -125,13 +150,62 @@ public class ActivityLogSyncService {
                 plan.identifiers.size(), plan.reservationIds.size() );
         List<String> failed = refreshAll( webClient, plan );
         if ( failed.isEmpty() ) {
+            dao.setOption( OPTION_FAILED_SLOTS, String.join( ",", slotStrings( failedSlots ) ) );
             dao.setOption( OPTION_SYNCED_TO, end.toString() );
-            LOGGER.info( "Activity log sync: synced to {}", end );
+            LOGGER.info( "Activity log sync: synced to {}; {} slot(s) pending retry {}", end, failedSlots.size(),
+                    failedSlots );
         }
         else {
             LOGGER.error( "Activity log sync: {} reservation(s) failed to refresh, watermark left at {}: {}",
                     failed.size(), start, failed );
         }
+    }
+
+    /**
+     * Fetches one half-hour slot. A 500 from Cloudbeds (surfaced as {@link UnrecoverableFault}) is
+     * logged and reported as {@code false}; any other failure (eg. expired session) still aborts the run.
+     */
+    private boolean fetchSlot( WebClient webClient, Instant slot, List<ActivityLogEntry> into ) throws IOException {
+        Instant to = slot.plus( HALF_HOUR );
+        try {
+            List<ActivityLogEntry> rows = scraper.getActivityLog( webClient, slot, to );
+            LOGGER.info( "Activity log sync: {} event(s) between {} and {}", rows.size(), slot, to );
+            into.addAll( rows );
+            return true;
+        }
+        catch ( UnrecoverableFault ex ) {
+            LOGGER.warn( "Activity log sync: skipping slot {} - {} ({}), will retry on a later run", slot, to,
+                    ex.getMessage() );
+            return false;
+        }
+    }
+
+    private List<Instant> readFailedSlots() {
+        List<Instant> slots = new ArrayList<>();
+        String value = dao.getOption( OPTION_FAILED_SLOTS );
+        if ( StringUtils.isBlank( value ) ) {
+            return slots;
+        }
+        for ( String s : value.split( "," ) ) {
+            if ( StringUtils.isBlank( s ) ) {
+                continue;
+            }
+            try {
+                slots.add( floorToHalfHour( Instant.parse( s.trim() ) ) );
+            }
+            catch ( DateTimeParseException e ) {
+                LOGGER.warn( "Activity log sync: ignoring unparseable failed slot {}", s );
+            }
+        }
+        return slots;
+    }
+
+    private static List<String> slotStrings( List<Instant> slots ) {
+        List<String> out = new ArrayList<>();
+        for ( Instant slot : slots ) {
+            out.add( slot.toString() );
+        }
+        return out;
     }
 
     private Instant readWatermark() {
@@ -154,21 +228,6 @@ public class ActivityLogSyncService {
     static Instant floorToHalfHour( Instant instant ) {
         long seconds = instant.getEpochSecond();
         return Instant.ofEpochSecond( seconds - Math.floorMod( seconds, HALF_HOUR_SECONDS ) );
-    }
-
-    /**
-     * Splits {@code [start, end)} into windows that don't cross UTC midnight.
-     */
-    static List<Instant[]> dayChunks( Instant start, Instant end ) {
-        List<Instant[]> chunks = new ArrayList<>();
-        Instant chunkStart = start;
-        while ( chunkStart.isBefore( end ) ) {
-            Instant nextMidnight = chunkStart.truncatedTo( ChronoUnit.DAYS ).plus( 1, ChronoUnit.DAYS );
-            Instant chunkEnd = nextMidnight.isBefore( end ) ? nextMidnight : end;
-            chunks.add( new Instant[] { chunkStart, chunkEnd } );
-            chunkStart = chunkEnd;
-        }
-        return chunks;
     }
 
     /**

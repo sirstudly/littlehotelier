@@ -5,6 +5,7 @@ import static org.hamcrest.Matchers.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -36,6 +37,7 @@ import com.macbackpackers.beans.cloudbeds.responses.ActivityLogEntry;
 import com.macbackpackers.beans.cloudbeds.responses.Customer;
 import com.macbackpackers.beans.cloudbeds.responses.Reservation;
 import com.macbackpackers.dao.WordPressDAO;
+import com.macbackpackers.exceptions.UnrecoverableFault;
 import com.macbackpackers.scrapers.ActivityLogParser;
 import com.macbackpackers.scrapers.CloudbedsScraper;
 
@@ -90,16 +92,6 @@ public class ActivityLogSyncServiceTest {
                 is( Instant.parse( "2026-10-05T09:00:00Z" ) ) );
         assertThat( ActivityLogSyncService.floorToHalfHour( Instant.parse( "2026-10-05T09:31:00Z" ) ),
                 is( Instant.parse( "2026-10-05T09:30:00Z" ) ) );
-    }
-
-    @Test
-    public void dayChunksSplitAtUtcMidnight() {
-        List<Instant[]> chunks = ActivityLogSyncService.dayChunks(
-                Instant.parse( "2026-10-03T22:30:00Z" ), Instant.parse( "2026-10-05T01:00:00Z" ) );
-        assertThat( chunks, hasSize( 3 ) );
-        assertThat( chunks.get( 0 ), arrayContaining( Instant.parse( "2026-10-03T22:30:00Z" ), Instant.parse( "2026-10-04T00:00:00Z" ) ) );
-        assertThat( chunks.get( 1 ), arrayContaining( Instant.parse( "2026-10-04T00:00:00Z" ), Instant.parse( "2026-10-05T00:00:00Z" ) ) );
-        assertThat( chunks.get( 2 ), arrayContaining( Instant.parse( "2026-10-05T00:00:00Z" ), Instant.parse( "2026-10-05T01:00:00Z" ) ) );
     }
 
     @Test
@@ -165,13 +157,13 @@ public class ActivityLogSyncServiceTest {
 
     @Test
     public void syncFromBootstrapRefreshesDedupedAndAdvancesWatermark() throws IOException {
-        Instant start = Instant.parse( "2026-10-04T10:00:00Z" );
-        Instant midnight = Instant.parse( "2026-10-05T00:00:00Z" );
         Instant end = Instant.parse( "2026-10-05T10:00:00Z" );
-        when( scraper.getActivityLog( webClient, start, midnight ) ).thenReturn( new ArrayList<>( List.of(
-                entry( "Room assigned", "1111111111111" ),
-                entry( "Invoice Created", "3333333333333" ) ) ) );
-        when( scraper.getActivityLog( webClient, midnight, end ) ).thenReturn( new ArrayList<>( List.of(
+        when( scraper.getActivityLog( any(), any(), any() ) ).thenReturn( new ArrayList<>() );
+        when( scraper.getActivityLog( webClient, Instant.parse( "2026-10-04T10:00:00Z" ), Instant.parse( "2026-10-04T10:30:00Z" ) ) )
+                .thenReturn( new ArrayList<>( List.of(
+                        entry( "Room assigned", "1111111111111" ),
+                        entry( "Invoice Created", "3333333333333" ) ) ) );
+        when( scraper.getActivityLog( webClient, Instant.parse( "2026-10-05T09:30:00Z" ), end ) ).thenReturn( new ArrayList<>( List.of(
                 entry( "Reservation dates modified", "1111111111111" ),
                 entry( "Reservation removed", "4444444444444" ) ) ) );
         Reservation r = new Reservation();
@@ -184,18 +176,86 @@ public class ActivityLogSyncServiceTest {
         verify( scraper, never() ).getReservationByIdentifier( webClient, "4444444444444" );
         verify( enrichService ).applyReservationEnrich( r );
         verify( dao ).closeBookingAssignmentsForReservationIdentifier( "4444444444444" );
+        verify( dao ).setOption( ActivityLogSyncService.OPTION_FAILED_SLOTS, "" );
         verify( dao ).setOption( ActivityLogSyncService.OPTION_SYNCED_TO, end.toString() );
     }
 
     @Test
-    public void syncResumesFromWatermark() throws IOException {
+    public void syncResumesFromWatermarkOneSlotAtATime() throws IOException {
         when( dao.getOption( ActivityLogSyncService.OPTION_SYNCED_TO ) ).thenReturn( "2026-10-05T08:30:00Z" );
         when( scraper.getActivityLog( any(), any(), any() ) ).thenReturn( new ArrayList<>() );
 
         service.sync( webClient );
 
-        verify( scraper ).getActivityLog( webClient, Instant.parse( "2026-10-05T08:30:00Z" ), Instant.parse( "2026-10-05T10:00:00Z" ) );
+        verify( scraper ).getActivityLog( webClient, Instant.parse( "2026-10-05T08:30:00Z" ), Instant.parse( "2026-10-05T09:00:00Z" ) );
+        verify( scraper ).getActivityLog( webClient, Instant.parse( "2026-10-05T09:00:00Z" ), Instant.parse( "2026-10-05T09:30:00Z" ) );
+        verify( scraper ).getActivityLog( webClient, Instant.parse( "2026-10-05T09:30:00Z" ), Instant.parse( "2026-10-05T10:00:00Z" ) );
         verify( dao ).setOption( ActivityLogSyncService.OPTION_SYNCED_TO, "2026-10-05T10:00:00Z" );
+    }
+
+    @Test
+    public void failingSlotIsSkippedRecordedAndOtherSlotsStillSync() throws IOException {
+        when( dao.getOption( ActivityLogSyncService.OPTION_SYNCED_TO ) ).thenReturn( "2026-10-05T09:00:00Z" );
+        when( scraper.getActivityLog( webClient, Instant.parse( "2026-10-05T09:00:00Z" ), Instant.parse( "2026-10-05T09:30:00Z" ) ) )
+                .thenThrow( new UnrecoverableFault( "status code 500" ) );
+        when( scraper.getActivityLog( webClient, Instant.parse( "2026-10-05T09:30:00Z" ), Instant.parse( "2026-10-05T10:00:00Z" ) ) )
+                .thenReturn( new ArrayList<>( List.of( entry( "Room assigned", "1111111111111" ) ) ) );
+        Reservation r = new Reservation();
+        when( scraper.getReservationByIdentifier( webClient, "1111111111111" ) ).thenReturn( r );
+
+        service.sync( webClient );
+
+        verify( enrichService ).applyReservationEnrich( r );
+        verify( dao ).setOption( ActivityLogSyncService.OPTION_FAILED_SLOTS, "2026-10-05T09:00:00Z" );
+        verify( dao ).setOption( ActivityLogSyncService.OPTION_SYNCED_TO, "2026-10-05T10:00:00Z" );
+    }
+
+    @Test
+    public void failedSlotIsRetriedOnLaterRunAndClearedOnceItSucceeds() throws IOException {
+        when( dao.getOption( ActivityLogSyncService.OPTION_SYNCED_TO ) ).thenReturn( "2026-10-05T10:00:00Z" );
+        when( dao.getOption( ActivityLogSyncService.OPTION_FAILED_SLOTS ) ).thenReturn( "2026-10-05T08:30:00Z" );
+        when( scraper.getActivityLog( webClient, Instant.parse( "2026-10-05T08:30:00Z" ), Instant.parse( "2026-10-05T09:00:00Z" ) ) )
+                .thenReturn( new ArrayList<>( List.of( entry( "Room assigned", "1111111111111" ) ) ) );
+        Reservation r = new Reservation();
+        when( scraper.getReservationByIdentifier( webClient, "1111111111111" ) ).thenReturn( r );
+
+        service.sync( webClient );
+
+        verify( enrichService ).applyReservationEnrich( r );
+        verify( dao ).setOption( ActivityLogSyncService.OPTION_FAILED_SLOTS, "" );
+        verify( dao ).setOption( ActivityLogSyncService.OPTION_SYNCED_TO, "2026-10-05T10:00:00Z" );
+    }
+
+    @Test
+    public void failedSlotStaysPendingWhileItKeepsFailing() throws IOException {
+        when( dao.getOption( ActivityLogSyncService.OPTION_SYNCED_TO ) ).thenReturn( "2026-10-05T10:00:00Z" );
+        when( dao.getOption( ActivityLogSyncService.OPTION_FAILED_SLOTS ) ).thenReturn( "2026-10-05T08:30:00Z,2026-10-05T08:00:00Z" );
+        when( scraper.getActivityLog( any(), any(), any() ) ).thenThrow( new UnrecoverableFault( "status code 500" ) );
+
+        service.sync( webClient );
+
+        verify( dao ).setOption( ActivityLogSyncService.OPTION_FAILED_SLOTS, "2026-10-05T08:30:00Z,2026-10-05T08:00:00Z" );
+    }
+
+    @Test
+    public void systemicOutageThrowsAndDoesNotAdvanceWatermark() throws IOException {
+        when( dao.getOption( ActivityLogSyncService.OPTION_SYNCED_TO ) ).thenReturn( "2026-10-05T09:00:00Z" );
+        when( scraper.getActivityLog( any(), any(), any() ) ).thenThrow( new UnrecoverableFault( "status code 500" ) );
+
+        assertThrows( IOException.class, () -> service.sync( webClient ) );
+
+        verify( dao, never() ).setOption( eq( ActivityLogSyncService.OPTION_SYNCED_TO ), anyString() );
+        verify( dao, never() ).setOption( eq( ActivityLogSyncService.OPTION_FAILED_SLOTS ), anyString() );
+    }
+
+    @Test
+    public void nonSkippableErrorAbortsRunInsteadOfSkippingSlots() throws IOException {
+        when( dao.getOption( ActivityLogSyncService.OPTION_SYNCED_TO ) ).thenReturn( "2026-10-05T09:00:00Z" );
+        when( scraper.getActivityLog( any(), any(), any() ) ).thenThrow( new IllegalStateException( "session expired" ) );
+
+        assertThrows( IllegalStateException.class, () -> service.sync( webClient ) );
+
+        verify( dao, never() ).setOption( eq( ActivityLogSyncService.OPTION_SYNCED_TO ), anyString() );
     }
 
     @Test
