@@ -393,12 +393,27 @@ services:
       - ./ronbot-mcp/config:/app/ronbot-mcp/config:ro
       # RW: Cursor local agent needs writable cwd/state (SQLite under HOME / workspace)
       - .:/app/repo
+      # The ops agent can read/grep this tree. Mask every secret-bearing path so it
+      # is unreadable by any tool (the bridge itself loads nothing from /app/repo).
+      # Files are masked with /dev/null, directories with an empty read-only tmpfs.
+      # Docker creates any missing mount point on the host; the paths are gitignored.
+      - /dev/null:/app/repo/.env:ro
+      - /dev/null:/app/repo/proxy/.env:ro
+      - /dev/null:/app/repo/ronbot-mcp/.env:ro
+      - /dev/null:/app/repo/ronbot-bridge/.env:ro
+      - /dev/null:/app/repo/metabase/.env:ro
+      - /dev/null:/app/repo/metabase/.credentials-notes:ro
       - ./logs/crh:/logs/crh:ro
       - ./logs/hsh:/logs/hsh:ro
       - ./logs/rmb:/logs/rmb:ro
       - ./logs/lsh:/logs/lsh:ro
       - ./ronbot-bridge/config:/app/bridge/config:ro
       - ronbot_bridge_home:/home/node
+    # Empty read-only overlays hiding secret directories inside the /app/repo bind mount.
+    tmpfs:
+      - /app/repo/credentials:ro,size=64k
+      - /app/repo/chromeprofile:ro,size=64k
+      - /app/repo/config:ro,size=64k
     networks:
       - macbackpackers-network
     depends_on:

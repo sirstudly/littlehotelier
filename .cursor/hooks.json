@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "command": "node .cursor/hooks/guard-paths.mjs",
+        "failClosed": true,
+        "timeout": 10
+      }
+    ]
+  }
+}

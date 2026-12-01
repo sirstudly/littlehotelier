@@ -1,0 +1,37 @@
+# Keeps secrets out of Cursor tools (read/grep/glob/ls, indexing), including the
+# ronbot-bridge ops agent, whose cwd is this repo. Patterns only; no values here.
+# docker-compose.yml additionally masks the main ones inside the bridge container.
+# Env files and credential notes
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+metabase/.credentials-notes
+.cursor/mcp.json
+# Credentials, browser state, cookies
+credentials/
+chromeprofile/
+config/
+*.cookies
+*.cookies.*
+*.cookie
+*cookies*.txt
+cookie.file
+bdc.cookies.*
+# Captured traffic and data dumps (tokens, card data, guest PII)
+*.har
+*.sql
+*.sql.gz
+*.eml
+*.msg
+*.csv
+*.xlsx
+*.pdf
+# Key material
+*.pem
+*.key
+*.p12
+*.jks
+gcp-service-account*.json

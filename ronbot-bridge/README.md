@@ -108,7 +108,7 @@ Each allowlisted group has a **persona** that decides the agent's tools and syst
 
 | Persona | Who | Tools | Working directory |
 |---------|-----|-------|-------------------|
-| `ops` | Hostel staff groups | `ronbot-ops` MCP (Cloudbeds, jobs, logs, SQL) | repo root |
+| `ops` | Hostel staff groups | `ronbot-ops` MCP (Cloudbeds, jobs, logs, SQL), plus `read`/`grep`/`glob`/`ls` on the source tree, `generateImage`, web search, web fetch. **No shell, edit, delete, or subagent tools** (allowlist `OPS_TOOLS` plus deny-list in `personas.ts`) | repo root (compose masks `.env`, `credentials/`, `chromeprofile/`; see `.cursorignore`) |
 | `events` | Events group; members with no ops group | Web search, web fetch, `generateImage`, and the `mcp` group (which only carries the custom `send_image` tool; no MCP servers are configured). No ops MCP, shell, file, or subagent tools | empty sandbox (`RONBOT_EVENTS_SANDBOX_DIR`, default `$TMPDIR/ronbot-events`) |
 
 - **Groups** always use their own persona.

@@ -232,6 +232,25 @@ export const config = {
   analyticsAdhocRwPassword: process.env.ANALYTICS_ADHOC_RW_PASSWORD ?? "",
 };
 
+/**
+ * Secrets that are only needed to build `config` above. The Cursor agent (and any
+ * process it spawns, e.g. its shell or the MCP child) inherits `process.env`, so drop
+ * them here: everything downstream reads `config` (CURSOR_API_KEY is passed to the SDK
+ * explicitly; the MCP child gets its own explicit env from `mcpEnv()`).
+ * This only affects processes spawned after this point; the bridge's original
+ * `/proc/<pid>/environ` is untouched, so it is not a substitute for blocking file reads.
+ */
+const STARTUP_ONLY_SECRETS = [
+  "CURSOR_API_KEY",
+  "WAHA_API_KEY",
+  "RONBOT_TOKEN",
+  "RONBOT_SQL_RO_PASSWORD",
+  "RONBOT_GMAIL_APP_PASSWORD",
+  "METABASE_API_KEY",
+  "ANALYTICS_ADHOC_RW_PASSWORD",
+] as const;
+for (const key of STARTUP_ONLY_SECRETS) delete process.env[key];
+
 export function isAllowlistedGroup(chatId: string): boolean {
   const jid = normalizeJid(chatId);
   return config.groups.some((g) => g.id === jid);

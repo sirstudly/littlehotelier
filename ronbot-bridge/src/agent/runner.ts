@@ -50,7 +50,7 @@ function agentKey(chatId: string, persona: PersonaId): string {
   return `${chatId}:${persona}`;
 }
 
-function mcpEnv(): Record<string, string> {
+export function mcpEnv(): Record<string, string> {
   const env: Record<string, string> = {
     GCP_PROJECT_ID: config.gcpProjectId,
     RONBOT_READ_API_URL: config.ronbotReadApiUrl,
@@ -119,6 +119,11 @@ async function getOrCreateAgent(chatId: string, persona: PersonaId): Promise<SDK
   if (persona === "events") {
     // The events persona runs in an empty directory; create it on first use.
     mkdirSync(config.eventsSandboxDir, { recursive: true });
+  }
+
+  if (persona === "ops") {
+    // Activates <repo>/.cursor/hooks/guard-paths.mjs (inherited by the hook process).
+    process.env.RONBOT_OPS_GUARD_ROOT = config.repoRoot;
   }
 
   const apiKey = await resolveApiKey();
