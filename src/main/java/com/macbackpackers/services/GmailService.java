@@ -94,6 +94,12 @@ public class GmailService {
     /** String for matching Hostelworld inbox login emails anywhere in the mailbox (including trash). */
     private final String HOSTELWORLD_LOGIN_INBOX = "subject:\"Login to Inbox\" from:noreply@hostelworld.com in:anywhere";
 
+    /**
+     * Tolerance when comparing a login email's internalDate with the time the login attempt started.
+     * Hostelworld can send the email before the scraper records loginInitiatedAt (observed up to ~1.4s early).
+     */
+    private static final long LOGIN_EMAIL_CLOCK_SKEW_MILLIS = 5_000L;
+
     /** String for matching Datatrans PCI device activation emails */
     private final String HOSTELWORLD_DEVICE_ACTIVATION_INBOX =
             "subject:\"Device activation to reveal credit cards\" from:noreply@datatrans.biz in:inbox";
@@ -323,9 +329,11 @@ public class GmailService {
                     Long internalDate = fullMessage.getInternalDate();
                     LOGGER.info( "Candidate Hostelworld login message: {} - {} (internalDate={})",
                             message.getId(), message.getThreadId(), internalDate );
-                    if ( internalDate != null && internalDate < notBeforeEpochMillis ) {
-                        LOGGER.info( "Skipping message {} older than login attempt ({} < {})",
-                                message.getId(), internalDate, notBeforeEpochMillis );
+                    // Hostelworld sends the login email while the credentials POST is still in flight, so it can
+                    // be stamped slightly before loginInitiatedAt is recorded (internalDate has 1s precision too).
+                    if ( internalDate != null && internalDate < notBeforeEpochMillis - LOGIN_EMAIL_CLOCK_SKEW_MILLIS ) {
+                        LOGGER.info( "Skipping message {} older than login attempt ({} < {} - {}ms skew)",
+                                message.getId(), internalDate, notBeforeEpochMillis, LOGIN_EMAIL_CLOCK_SKEW_MILLIS );
                         continue;
                     }
                     String body = extractMessageBody( fullMessage );
