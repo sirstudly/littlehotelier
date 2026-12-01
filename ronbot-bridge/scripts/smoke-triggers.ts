@@ -848,9 +848,9 @@ const { transcriptEntryFromPayload } = await import("../src/transcript.js");
   }
 }
 
-// Outbound mentions: known tags become real mentions, bot id → ronbot, unknown ids dropped
+// Outbound mentions: known tags become real mentions, bare known ids rewritten, bot id → ronbot
 {
-  const { prepareOutboundText } = await import("../src/outboundMentions.js");
+  const { prepareOutboundText, digitsFromJid } = await import("../src/outboundMentions.js");
   const known = new Map([["11122233344455", "11122233344455@lid"]]);
   const resolve = (d: string) => known.get(d);
 
@@ -860,7 +860,7 @@ const { transcriptEntryFromPayload } = await import("../src/transcript.js");
     a.mentions.length === 1 && a.mentions[0] === "11122233344455@lid",
     "known tag becomes a mention jid",
   );
-  assert(a.unresolved.length === 0, "known tag is not reported as unresolved");
+  assert(a.unresolved.length === 0 && a.rewritten.length === 0, "proper @tag needs no rewrite");
 
   const dup = prepareOutboundText("@11122233344455 and again @11122233344455", resolve);
   assert(dup.mentions.length === 1, "duplicate tags dedupe to one mention");
@@ -869,6 +869,25 @@ const { transcriptEntryFromPayload } = await import("../src/transcript.js");
   assert(
     bot.text === "speedrun mode ronbot all day" && bot.mentions.length === 0 && bot.unresolved.length === 0,
     "bot id → ronbot",
+  );
+  assert(
+    prepareOutboundText("99900011122233@lid — hey", resolve).text === "ronbot — hey",
+    "bot digits@lid → ronbot",
+  );
+
+  // Bare known-member digits (and digits@lid) are rewritten to @tags + mentions
+  const bare = prepareOutboundText("11122233344455 — OF COURSE I'm proud", resolve);
+  assert(
+    bare.text === "@11122233344455 — OF COURSE I'm proud" &&
+      bare.mentions.length === 1 &&
+      bare.rewritten.length === 1 &&
+      bare.rewritten[0] === "11122233344455",
+    "bare known id rewritten to @tag",
+  );
+  const jidForm = prepareOutboundText("hey 11122233344455@lid", resolve);
+  assert(
+    jidForm.text === "hey @11122233344455" && jidForm.mentions.length === 1 && jidForm.rewritten.length === 1,
+    "digits@lid rewritten to @tag",
   );
 
   // Unknown ids are deliberately left raw (visible for debugging) and reported
@@ -880,6 +899,10 @@ const { transcriptEntryFromPayload } = await import("../src/transcript.js");
       unknown.unresolved[0] === "55566677788899",
     "unknown tag stays raw and is reported once",
   );
+  assert(
+    prepareOutboundText("hello 55566677788899", resolve).text === "hello 55566677788899",
+    "unknown bare digits left alone",
+  );
 
   const mixed = prepareOutboundText("@11122233344455 meet @55566677788899", resolve);
   assert(
@@ -889,9 +912,16 @@ const { transcriptEntryFromPayload } = await import("../src/transcript.js");
 
   const none = prepareOutboundText("no tags @ronbot here 12345", resolve);
   assert(
-    none.text === "no tags @ronbot here 12345" && none.mentions.length === 0 && none.unresolved.length === 0,
+    none.text === "no tags @ronbot here 12345" &&
+      none.mentions.length === 0 &&
+      none.unresolved.length === 0 &&
+      none.rewritten.length === 0,
     "other text untouched",
   );
+
+  assert(digitsFromJid("11122233344455@lid") === "11122233344455", "digitsFromJid strips @lid");
+  assert(digitsFromJid("447700900001@c.us") === "447700900001", "digitsFromJid strips @c.us");
+
 
   // MembershipCache.resolveMentionJid: LID first, then phone, else undefined
   const mc = new MembershipCache({} as never);

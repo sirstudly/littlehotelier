@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { nameBotMentions, rememberBotIds } from "./botIdentity.js";
-import { prepareOutboundText } from "./outboundMentions.js";
+import { digitsFromJid, prepareOutboundText } from "./outboundMentions.js";
 import {
   config,
   getGroupPersona,
@@ -283,6 +283,11 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
         ? ["Addressed=yes (someone @-tagged you in this message; you must reply to it, not NO_REPLY)"]
         : []),
       `From=${senderId}`,
+      ...(msg.isGroup && digitsFromJid(senderId)
+        ? [
+            `ToTagSender=@${digitsFromJid(senderId)} (copy this exact token to tag the sender; From= is not a tag)`,
+          ]
+        : []),
       `Today=${new Date().toLocaleDateString("en-CA", { timeZone: "Europe/London" })}`,
       ...(hostelContext ? [requesterContextLine(requester)] : []),
       ...propertyLines,
@@ -308,9 +313,14 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
         const preparedCaption = image.caption
           ? prepareOutboundText(image.caption, (d) => membership.resolveMentionJid(d))
           : undefined;
-        if (preparedCaption && (preparedCaption.mentions.length || preparedCaption.unresolved.length)) {
+        if (
+          preparedCaption &&
+          (preparedCaption.mentions.length ||
+            preparedCaption.unresolved.length ||
+            preparedCaption.rewritten.length)
+        ) {
           console.warn(
-            `raw @id in image caption chat=${chatId} known=${preparedCaption.mentions.join(",") || "-"} unknown=${preparedCaption.unresolved.join(",") || "-"}`,
+            `raw @id in image caption chat=${chatId} known=${preparedCaption.mentions.join(",") || "-"} unknown=${preparedCaption.unresolved.join(",") || "-"} rewritten=${preparedCaption.rewritten.join(",") || "-"}`,
           );
         }
         const caption = preparedCaption?.text;
@@ -334,11 +344,16 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
     let lastId: string | undefined;
     let sentAny = false;
     for (const chunk of chunkWhatsAppText(answer)) {
-      // Known participants' `@<digits>` tags become real WhatsApp mentions and the bot's own id
-      // becomes `ronbot`. Any other `@<digits>` is deliberately left raw (and logged) so a bad
-      // tag is visible and can be traced.
+      // Known participants' `@<digits>` tags become real WhatsApp mentions; bare known-member
+      // ids are rewritten to `@<digits>` first. The bot's own id becomes `ronbot`. Any other
+      // `@<digits>` is left raw (and logged) so a bad tag is visible and can be traced.
       const prepared = prepareOutboundText(chunk, (d) => membership.resolveMentionJid(d));
       if (!prepared.text) continue;
+      if (prepared.rewritten.length > 0) {
+        console.warn(
+          `rewrote bare id to @tag chat=${chatId} from=${senderId} ids=${prepared.rewritten.join(",")}`,
+        );
+      }
       if (prepared.unresolved.length > 0) {
         console.warn(
           `unresolved @id in reply chat=${chatId} from=${senderId} ids=${prepared.unresolved.join(",")}`,
