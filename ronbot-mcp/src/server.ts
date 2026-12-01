@@ -3,10 +3,10 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import * as readApi from "./cloudbeds/readApiClient.js";
 import {
-  resolveEmailParamInParameters,
-  resolveEmailRecipient,
-  resolveEmailRecipientList,
-} from "./config/emailAliases.js";
+  resolveInternalEmailParamInParameters,
+  resolveInternalRecipient,
+  resolveInternalRecipientList,
+} from "./email/recipientPolicy.js";
 import { assertProperty, loadJobAllowlist, loadProperties } from "./config/properties.js";
 import {
   BOOKING_SQL_HINT,
@@ -14,8 +14,12 @@ import {
   HARD_MAX_ROWS,
   KEY_TABLES,
   LEGACY_TABLES,
+  REPORT_MAX_ROWS,
   describeTables,
   runAdhocSelect,
+  runReportSelect,
+  type ReportColumnKind,
+  type ReportResult,
 } from "./db/adhocSql.js";
 import * as jobSchedulerDb from "./db/jobScheduler.js";
 import * as jobsDb from "./db/jobs.js";
@@ -45,11 +49,17 @@ import {
 } from "./metabase/client.js";
 import { sendReportEmail } from "./reports/mailer.js";
 import {
-  COLUMN_TYPES,
+  columnLayoutShape,
+  toSheetColumn,
+  type ColumnLayoutInput,
+} from "./reports/sheetSchema.js";
+import {
   MAX_COLUMNS,
   MAX_ROWS_PER_SHEET,
   MAX_SHEETS,
   buildWorkbook,
+  type CellValue,
+  type SheetSpec,
 } from "./reports/xlsx.js";
 
 function ok(data: unknown) {
@@ -558,7 +568,7 @@ export function createServer(): McpServer {
 
   server.tool(
     "insert_job",
-    "Enqueue an allowlisted job into wp_lh_jobs (status=submitted). If parameters include email or to_emails (comma-delimited), shorthand aliases (accounts/hannah/jay/ron) are resolved to full addresses. For \"email me\" requests from WhatsApp, pass the Requester alias from the prompt.",
+    "Enqueue an allowlisted job into wp_lh_jobs (status=submitted). If parameters include email or to_emails (comma-delimited), shorthand aliases (accounts/hannah/jay/ron) are resolved to full addresses; recipients must be internal (@macbackpackers.com, @macbackpackerstours.com or a known alias). For \"email me\" requests from WhatsApp, pass the Requester alias from the prompt.",
     {
       property: propertySchema,
       job_type: z.string().min(1),
@@ -594,7 +604,7 @@ export function createServer(): McpServer {
           throw new Error("job_type must be a short allowlisted name, not a classname");
         }
 
-        const resolvedParameters = resolveEmailParamInParameters(parameters);
+        const resolvedParameters = resolveInternalEmailParamInParameters(parameters);
         const jobId = await jobsDb.insertJob(property, entry.classname, resolvedParameters);
         audit("insert_job", {
           property,
@@ -721,7 +731,7 @@ export function createServer(): McpServer {
             throw new Error(`Missing required parameter '${required}' for ${job_type}`);
           }
         }
-        const resolvedParameters = resolveEmailParamInParameters(parameters);
+        const resolvedParameters = resolveInternalEmailParamInParameters(parameters);
         const row = await jobSchedulerDb.createJobScheduler(property, {
           classname: entry.classname,
           repeatTimeMinutes: repeat_time_minutes ?? null,
@@ -1119,7 +1129,7 @@ export function createServer(): McpServer {
 
   server.tool(
     "enqueue_quarterly_evl_6plus_report",
-    "Enqueue RunQuarterlyEvl6PlusNightsReportJob: builds EVL nights-6+ / over-5-nights room revenue xlsx and emails it. Edinburgh hostels only (crh/hsh/rmb). Pass property (or properties), or property=all for all three. Ask the user if property is missing — do not assume. email may be a full address or shorthand accounts|hannah|jay|ron. Synonyms: quarterly EVL report, EVL over 5 nights, nights 6+ room revenue.",
+    "Enqueue RunQuarterlyEvl6PlusNightsReportJob: builds EVL nights-6+ / over-5-nights room revenue xlsx and emails it. Edinburgh hostels only (crh/hsh/rmb). Pass property (or properties), or property=all for all three. Ask the user if property is missing — do not assume. email may be an internal address (@macbackpackers.com or @macbackpackerstours.com) or shorthand accounts|hannah|jay|ron. Synonyms: quarterly EVL report, EVL over 5 nights, nights 6+ room revenue.",
     {
       email: z.string().min(1),
       property: z.union([edinburghPropertySchema, z.literal("all")]).optional(),
@@ -1128,7 +1138,7 @@ export function createServer(): McpServer {
     },
     async ({ email, property, properties, requested_by }) => {
       try {
-        const resolvedEmail = resolveEmailRecipient(email);
+        const resolvedEmail = resolveInternalRecipient(email);
         let targets: Array<"crh" | "hsh" | "rmb">;
         if (properties && properties.length > 0) {
           targets = [...new Set(properties)];
@@ -1176,7 +1186,7 @@ export function createServer(): McpServer {
 
   server.tool(
     "enqueue_channel_production_report",
-    "Enqueue RunChannelProductionReportJob: builds the Channel Production xlsx (revenue / room nights / ADR by source for year_month, compared with the same month in the previous 2 years, plus commission per the booking-source lookup (Booking.com, Agoda, Airbnb) and net revenue) and emails it. Pass property (or properties), or property=all for every hostel. Ask the user if property or month is missing — do not assume. to_emails entries may be full addresses or shorthand accounts|hannah|jay|ron. Synonyms: channel report, channel production report, revenue by source/channel, monthly channel report. For numbers in chat instead of an email, use get_channel_production.",
+    "Enqueue RunChannelProductionReportJob: builds the Channel Production xlsx (revenue / room nights / ADR by source for year_month, compared with the same month in the previous 2 years, plus commission per the booking-source lookup (Booking.com, Agoda, Airbnb) and net revenue) and emails it. Pass property (or properties), or property=all for every hostel. Ask the user if property or month is missing — do not assume. to_emails entries may be internal addresses (@macbackpackers.com or @macbackpackerstours.com) or shorthand accounts|hannah|jay|ron. Synonyms: channel report, channel production report, revenue by source/channel, monthly channel report. For numbers in chat instead of an email, use get_channel_production.",
     {
       year_month: yearMonth,
       to_emails: z.array(z.string().min(1)).min(1),
@@ -1186,7 +1196,7 @@ export function createServer(): McpServer {
     },
     async ({ year_month, to_emails, property, properties, requested_by }) => {
       try {
-        const resolvedEmails = resolveEmailRecipientList(to_emails);
+        const resolvedEmails = resolveInternalRecipientList(to_emails);
         let targets: PropertyId[];
         if (properties && properties.length > 0) {
           targets = [...new Set(properties)];
@@ -1235,7 +1245,7 @@ export function createServer(): McpServer {
 
   server.tool(
     "email_spreadsheet",
-    `Build a formatted .xlsx from table data and email it immediately from the ronbot Gmail account. Use when staff ask to email/send figures as a spreadsheet (e.g. "email this to me", "send that as a spreadsheet to X"). Fill rows from MCP tool results (re-fetch if needed), never from memory. Each sheet has typed columns: text, integer, number, currency (GBP), percent (pass 0-100, e.g. 85.2 for 85.2%), date (YYYY-MM-DD or YYYY-MM-DD HH:mm). Each row is an array of values in column order (null for blank). totals = zero-based indexes of numeric columns to sum in a bold totals row (don't total percent/ADR-style averages). notes = footnotes under the table (caveats such as truncated results). to entries may be any valid email address or shorthand accounts|hannah|jay|ron. Limits: ${MAX_SHEETS} sheets, ${MAX_ROWS_PER_SHEET} rows and ${MAX_COLUMNS} columns per sheet. For the standard channel production or quarterly EVL reports use the enqueue_* tools instead.`,
+    `Build a formatted .xlsx from table data and email it immediately from the ronbot Gmail account. Use when staff ask to email/send figures as a spreadsheet (e.g. "email this to me", "send that as a spreadsheet to X"). Fill rows from MCP tool results (re-fetch if needed), never from memory. Each sheet has typed columns: text, integer, number, currency (GBP), percent (pass 0-100, e.g. 85.2 for 85.2%), date (YYYY-MM-DD or YYYY-MM-DD HH:mm). Each row is an array of values in column order (null for blank). totals = zero-based indexes of numeric columns to sum in a bold totals row (don't total percent/ADR-style averages); a column may instead set total to sum|avg|min|max|count. Optional per-column width (8-60), wrap, negative_red. notes = footnotes under the table (caveats such as truncated results). to entries must be internal addresses (@macbackpackers.com or @macbackpackerstours.com) or shorthand accounts|hannah|jay|ron. For figures that come from the database (not Cloudbeds), prefer email_sql_report. Limits: ${MAX_SHEETS} sheets, ${MAX_ROWS_PER_SHEET} rows and ${MAX_COLUMNS} columns per sheet. For the standard channel production or quarterly EVL reports use the enqueue_* tools instead.`,
     {
       to: z.array(z.string().min(1)).min(1).max(20),
       subject: z.string().min(1).max(200),
@@ -1251,8 +1261,7 @@ export function createServer(): McpServer {
               .array(
                 z.object({
                   header: z.string().min(1).max(100),
-                  type: z.enum(COLUMN_TYPES).optional(),
-                  decimals: z.number().int().min(0).max(6).optional(),
+                  ...columnLayoutShape,
                 }),
               )
               .min(1)
@@ -1270,9 +1279,14 @@ export function createServer(): McpServer {
     },
     async ({ to, subject, body, filename, sheets, requested_by }) => {
       try {
-        const recipients = resolveEmailRecipientList(to);
+        const recipients = resolveInternalRecipientList(to);
         const attachmentName = spreadsheetFilename(filename || subject);
-        const buffer = await buildWorkbook({ sheets });
+        const buffer = await buildWorkbook({
+          sheets: sheets.map((s) => ({
+            ...s,
+            columns: s.columns.map((c) => toSheetColumn(c.header, c)),
+          })),
+        });
         const { messageId } = await sendReportEmail({
           to: recipients,
           subject,
@@ -1637,9 +1651,149 @@ export function createServer(): McpServer {
         }
       },
     );
+
+    server.tool(
+      "email_sql_report",
+      `Run one or more read-only SQL queries server-side and email the results as a formatted .xlsx from the ronbot Gmail account — one sheet per query. Use for ad-hoc database reports staff ask to be emailed (e.g. "email me paid accommodation ex VAT for CRH checkouts in August", "send a spreadsheet of all HSH bookings with X"). The rows never pass through you, so there is no retyping: write the SQL to produce exactly the final columns and do ALL calculations in SQL (ROUND, / 1.2 for VAT, prorating by nights, YEARWEEK/DATE_FORMAT bucketing, CASE, SUM ... GROUP BY). Same MariaDB 10.11 read-only rules as run_sql (call describe_sql_tables first if unsure; read the booking-table hint on run_sql). Each sheet: property (crh|hsh|rmb|lsh; cross-database joins in SQL still work), sql, optional title/subtitle/notes, optional columns[] by position (header overrides the SQL column alias; type text|integer|number|currency|percent|date with decimals — types default from the SQL column type, so set currency/percent explicitly; width 8-60, wrap, negative_red, total sum|avg|min|max|count for a bold totals row), optional totals = zero-based numeric column indexes to sum. Up to ${REPORT_MAX_ROWS} rows per sheet, 30s per query; a sheet over the row limit fails the whole call (nothing is sent) so narrow or split the query. Percent columns must be 0-100. Dates: select DATE/DATETIME columns or YYYY-MM-DD strings. Returns row counts, column types and a 3-row preview per sheet. to entries must be internal addresses (@macbackpackers.com or @macbackpackerstours.com) or shorthand accounts|hannah|jay|ron. Limits: ${MAX_SHEETS} sheets, ${MAX_COLUMNS} columns per sheet. For Cloudbeds-live data (list_transactions, get_booking_timeline) use email_spreadsheet instead; for the standard channel production or quarterly EVL reports use the enqueue_* tools.`,
+      {
+        to: z.array(z.string().min(1)).min(1).max(20),
+        subject: z.string().min(1).max(200),
+        body: z.string().max(5000).optional(),
+        filename: z.string().max(120).optional(),
+        sheets: z
+          .array(
+            z.object({
+              name: z.string().min(1).max(100),
+              title: z.string().max(200).optional(),
+              subtitle: z.string().max(300).optional(),
+              property: propertySchema,
+              sql: z.string().min(1).max(10000),
+              columns: z
+                .array(
+                  z.object({
+                    header: z.string().min(1).max(100).optional(),
+                    ...columnLayoutShape,
+                  }),
+                )
+                .max(MAX_COLUMNS)
+                .optional(),
+              totals: z.array(z.number().int().min(0)).optional(),
+              notes: z.array(z.string().max(500)).max(20).optional(),
+            }),
+          )
+          .min(1)
+          .max(MAX_SHEETS),
+        requested_by: z.string().optional(),
+      },
+      async ({ to, subject, body, filename, sheets, requested_by }) => {
+        const sqlAudit = sheets.map((s) => ({ name: s.name, property: s.property, sql: s.sql }));
+        try {
+          const recipients = resolveInternalRecipientList(to);
+          const attachmentName = spreadsheetFilename(filename || subject);
+
+          const results: ReportResult[] = [];
+          for (const sheet of sheets) {
+            const result = await runReportSelect(sheet.property, sheet.sql);
+            if (result.truncated) {
+              throw new Error(
+                `Sheet '${sheet.name}' returned more than ${REPORT_MAX_ROWS} rows; nothing was sent. Narrow the WHERE clause or split into several sheets/queries.`,
+              );
+            }
+            if ((sheet.columns?.length ?? 0) > result.columns.length) {
+              throw new Error(
+                `Sheet '${sheet.name}' gives ${sheet.columns?.length} column settings but the query returns ${result.columns.length} columns`,
+              );
+            }
+            results.push(result);
+          }
+
+          const sheetSpecs = sheets.map((sheet, s) => reportSheetSpec(sheet, results[s]));
+          const buffer = await buildWorkbook({ sheets: sheetSpecs });
+          const { messageId } = await sendReportEmail({
+            to: recipients,
+            subject,
+            body: body?.trim() || `Please find attached: ${subject}.\n\nSent by Ronbot.`,
+            filename: attachmentName,
+            attachment: buffer,
+          });
+
+          const sheetSummary = sheetSpecs.map((spec, s) => ({
+            name: spec.name,
+            property: sheets[s].property,
+            rows: spec.rows.length,
+            columns: spec.columns.map((c) => ({ header: c.header, type: c.type ?? "text" })),
+            preview: results[s].rows.slice(0, 3),
+          }));
+          audit("email_sql_report", {
+            to: recipients,
+            subject,
+            filename: attachmentName,
+            bytes: buffer.length,
+            sheets: sheetSummary.map(({ name, property, rows }) => ({ name, property, rows })),
+            queries: sqlAudit,
+            message_id: messageId,
+            requested_by: requested_by ?? null,
+          });
+          return ok({ status: "sent", to: recipients, filename: attachmentName, sheets: sheetSummary });
+        } catch (err) {
+          audit("email_sql_report_failed", {
+            to,
+            subject,
+            queries: sqlAudit,
+            error: err instanceof Error ? err.message : String(err),
+            requested_by: requested_by ?? null,
+          });
+          return fail(err);
+        }
+      },
+    );
   }
 
   return server;
+}
+
+/** Builds a workbook sheet from a query result plus the model's optional per-column layout. */
+function reportSheetSpec(
+  sheet: {
+    name: string;
+    title?: string;
+    subtitle?: string;
+    columns?: Array<{ header?: string } & ColumnLayoutInput>;
+    totals?: number[];
+    notes?: string[];
+  },
+  result: ReportResult,
+): SheetSpec {
+  const columns = result.columns.map((name, i) => {
+    const layout = sheet.columns?.[i] ?? {};
+    const kind = result.columnKinds[i];
+    return toSheetColumn(layout.header ?? name, {
+      ...layout,
+      type: layout.type ?? (kind === "text" ? undefined : kind),
+    });
+  });
+  const rows = result.rows.map((row) =>
+    result.columns.map((name, i) => reportCellValue(row[name], result.columnKinds[i])),
+  );
+  return {
+    name: sheet.name,
+    title: sheet.title,
+    subtitle: sheet.subtitle,
+    columns,
+    rows,
+    totals: sheet.totals,
+    notes: sheet.notes,
+  };
+}
+
+function reportCellValue(value: unknown, kind: ReportColumnKind): CellValue {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "boolean") return value ? 1 : 0;
+  const text = String(value);
+  // DATE columns arrive as midnight ISO timestamps; keep just the date.
+  if (kind === "date") return text.replace(/T00:00:00(?:\.000)?Z$/, "");
+  return text;
 }
 
 export async function startStdio(): Promise<void> {

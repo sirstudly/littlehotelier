@@ -300,7 +300,56 @@ export async function runAdhocSelect(
   const maxRows = clampMaxRows(options.maxRows);
   const timeoutMs = Math.max(1000, Math.min(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, HARD_TIMEOUT_MS));
   const { sql } = validateSql(rawSql, maxRows);
+  return (await executeSelect(property, sql, maxRows, timeoutMs)).result;
+}
 
+/** Row cap for spreadsheet reports; matches MAX_ROWS_PER_SHEET in reports/xlsx.ts. */
+export const REPORT_MAX_ROWS = 5000;
+
+export type ReportColumnKind = "text" | "integer" | "number" | "date";
+
+export interface ReportResult extends AdhocResult {
+  /** Best-guess spreadsheet type per column, from the MySQL field type. */
+  columnKinds: ReportColumnKind[];
+}
+
+// mysql2 numeric field type codes.
+const DECIMAL_TYPES = new Set([0, 4, 5, 246]); // DECIMAL, FLOAT, DOUBLE, NEWDECIMAL
+const INTEGER_TYPES = new Set([1, 2, 3, 8, 9]); // TINY, SHORT, LONG, LONGLONG, INT24
+const DATE_TYPES = new Set([7, 10, 12]); // TIMESTAMP, DATE, DATETIME
+
+export function columnKind(field: Pick<FieldPacket, "type" | "columnType">): ReportColumnKind {
+  const code = field.columnType ?? field.type;
+  if (code === undefined) return "text";
+  if (DECIMAL_TYPES.has(code)) return "number";
+  if (INTEGER_TYPES.has(code)) return "integer";
+  if (DATE_TYPES.has(code)) return "date";
+  return "text";
+}
+
+/**
+ * Like runAdhocSelect but for spreadsheet reports: same validation and read-only user, higher
+ * row cap (REPORT_MAX_ROWS, default and hard) and the full 30s timeout. Reports the field kinds
+ * so headers/types can be inferred.
+ */
+export async function runReportSelect(
+  property: string,
+  rawSql: string,
+  options: { maxRows?: number; timeoutMs?: number } = {},
+): Promise<ReportResult> {
+  const maxRows = Math.max(1, Math.min(Math.floor(options.maxRows ?? REPORT_MAX_ROWS), REPORT_MAX_ROWS));
+  const timeoutMs = Math.max(1000, Math.min(options.timeoutMs ?? HARD_TIMEOUT_MS, HARD_TIMEOUT_MS));
+  const { sql } = validateSelectWithCap(rawSql, maxRows);
+  const { result, fields } = await executeSelect(property, sql, maxRows, timeoutMs);
+  return { ...result, columnKinds: fields.map(columnKind) };
+}
+
+async function executeSelect(
+  property: string,
+  sql: string,
+  maxRows: number,
+  timeoutMs: number,
+): Promise<{ result: AdhocResult; fields: FieldPacket[] }> {
   const pool = await getReadOnlyPool(property);
   const conn = await pool.getConnection();
   let timedOut = false;
@@ -317,17 +366,20 @@ export async function runAdhocSelect(
     const truncated = rows.length > maxRows;
     const kept = truncated ? rows.slice(0, maxRows) : rows;
     return {
-      sql,
-      rowCount: kept.length,
-      truncated,
-      columns,
-      rows: kept.map((row) => {
-        const obj: Record<string, unknown> = {};
-        columns.forEach((col, i) => {
-          obj[col] = toJsonValue((row as unknown[])[i]);
-        });
-        return obj;
-      }),
+      fields: fields ?? [],
+      result: {
+        sql,
+        rowCount: kept.length,
+        truncated,
+        columns,
+        rows: kept.map((row) => {
+          const obj: Record<string, unknown> = {};
+          columns.forEach((col, i) => {
+            obj[col] = toJsonValue((row as unknown[])[i]);
+          });
+          return obj;
+        }),
+      },
     };
   } catch (err) {
     if (timedOut) {

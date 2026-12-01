@@ -8,11 +8,25 @@ export const COLUMN_TYPES = ["text", "integer", "number", "currency", "percent",
 export type ColumnType = (typeof COLUMN_TYPES)[number];
 export type CellValue = string | number | null;
 
+export const TOTAL_FUNCTIONS = ["sum", "avg", "min", "max", "count"] as const;
+export type TotalFunction = (typeof TOTAL_FUNCTIONS)[number];
+
+export const MIN_COLUMN_WIDTH = 8;
+export const MAX_COLUMN_WIDTH = 60;
+
 export interface SheetColumn {
   header: string;
   type?: ColumnType;
   /** Decimal places for number / currency / percent columns. */
   decimals?: number;
+  /** Explicit column width in characters (clamped to 8-60); overrides auto-sizing. */
+  width?: number;
+  /** Wrap long text within the cell. */
+  wrap?: boolean;
+  /** Show negative numbers in red with a leading minus (numeric columns only). */
+  negativeRed?: boolean;
+  /** Totals-row function for this column (numeric columns; `count` works on any type). */
+  total?: TotalFunction;
 }
 
 export interface SheetSpec {
@@ -21,7 +35,10 @@ export interface SheetSpec {
   subtitle?: string;
   columns: SheetColumn[];
   rows: CellValue[][];
-  /** Zero-based column indexes summed in a bold totals row. */
+  /**
+   * Zero-based column indexes summed in a bold totals row. Columns may instead set `total` to
+   * use another function; `total` wins when both are given.
+   */
   totals?: number[];
   notes?: string[];
 }
@@ -41,6 +58,14 @@ function decimalsSuffix(decimals: number): string {
 }
 
 function numberFormat(col: SheetColumn): string | undefined {
+  const base = baseNumberFormat(col);
+  if (base && col.negativeRed && NUMERIC_TYPES.has(col.type ?? "text")) {
+    return `${base};[Red]-${base}`;
+  }
+  return base;
+}
+
+function baseNumberFormat(col: SheetColumn): string | undefined {
   switch (col.type ?? "text") {
     case "integer":
       return "#,##0";
@@ -152,6 +177,41 @@ function validateSheet(sheet: SheetSpec): void {
       throw new Error(`Sheet '${sheet.name}' totals column '${col.header}' is not numeric`);
     }
   }
+  for (const col of sheet.columns) {
+    if (col.total && col.total !== "count" && !NUMERIC_TYPES.has(col.type ?? "text")) {
+      throw new Error(
+        `Sheet '${sheet.name}' column '${col.header}' uses total '${col.total}' but is not numeric`,
+      );
+    }
+  }
+}
+
+function totalFunctionFor(sheet: SheetSpec, index: number): TotalFunction | undefined {
+  return sheet.columns[index]?.total ?? (sheet.totals?.includes(index) ? "sum" : undefined);
+}
+
+const TOTAL_FORMULA: Record<TotalFunction, string> = {
+  sum: "SUM",
+  avg: "AVERAGE",
+  min: "MIN",
+  max: "MAX",
+  count: "COUNTA",
+};
+
+/** `count` is the number of non-empty cells; the rest operate on the parsed numbers. */
+function computeTotal(fn: TotalFunction, values: number[], nonEmpty: number): number {
+  if (fn === "count") return nonEmpty;
+  if (values.length === 0) return 0;
+  switch (fn) {
+    case "sum":
+      return values.reduce((a, b) => a + b, 0);
+    case "avg":
+      return values.reduce((a, b) => a + b, 0) / values.length;
+    case "min":
+      return Math.min(...values);
+    default:
+      return Math.max(...values);
+  }
 }
 
 function writeSheet(wb: ExcelJS.Workbook, sheet: SheetSpec, name: string): void {
@@ -186,7 +246,8 @@ function writeSheet(wb: ExcelJS.Workbook, sheet: SheetSpec, name: string): void 
   });
 
   const firstDataRow = rowNum;
-  const sums = sheet.columns.map(() => 0);
+  const nums: number[][] = sheet.columns.map(() => []);
+  const nonEmpty: number[] = sheet.columns.map(() => 0);
   for (const values of sheet.rows) {
     const row = ws.getRow(rowNum++);
     sheet.columns.forEach((col, i) => {
@@ -200,7 +261,7 @@ function writeSheet(wb: ExcelJS.Workbook, sheet: SheetSpec, name: string): void 
       if (NUMERIC_TYPES.has(type)) {
         const n = toNumber(raw);
         if (n !== null) {
-          sums[i] += n;
+          nums[i].push(n);
           value = type === "percent" ? percentToFraction(n) : n;
         } else {
           format = undefined;
@@ -216,33 +277,39 @@ function writeSheet(wb: ExcelJS.Workbook, sheet: SheetSpec, name: string): void 
       }
 
       cell.value = value;
+      nonEmpty[i]++;
       if (format) cell.numFmt = format;
+      if (col.wrap) cell.alignment = { wrapText: true, vertical: "top" };
       widths[i] = Math.max(widths[i], displayLength(value, col));
     });
   }
   const lastDataRow = rowNum - 1;
 
-  if (sheet.totals && sheet.totals.length > 0) {
+  const totalFns = sheet.columns.map((_, i) => totalFunctionFor(sheet, i));
+  if (totalFns.some((fn) => fn !== undefined)) {
     const totalsRow = ws.getRow(rowNum++);
-    const totalsSet = new Set(sheet.totals);
     sheet.columns.forEach((col, i) => {
       const cell = totalsRow.getCell(i + 1);
       cell.font = { bold: true };
       cell.border = { top: { style: "thin" } };
-      if (!totalsSet.has(i)) return;
+      const fn = totalFns[i];
+      if (!fn) return;
       const letter = columnLetter(i);
-      const result = Number(
-        (col.type === "percent" ? percentToFraction(sums[i]) : sums[i]).toPrecision(15),
-      );
+      const raw = computeTotal(fn, nums[i], nonEmpty[i]);
+      const scaled = col.type === "percent" && fn !== "count" ? percentToFraction(raw) : raw;
+      const result = Number(scaled.toPrecision(15));
       cell.value =
         lastDataRow >= firstDataRow
-          ? { formula: `SUM(${letter}${firstDataRow}:${letter}${lastDataRow})`, result }
+          ? {
+              formula: `${TOTAL_FORMULA[fn]}(${letter}${firstDataRow}:${letter}${lastDataRow})`,
+              result,
+            }
           : 0;
-      const format = numberFormat(col);
+      const format = fn === "count" ? "#,##0" : numberFormat(col);
       if (format) cell.numFmt = format;
-      widths[i] = Math.max(widths[i], displayLength(result, col));
+      widths[i] = Math.max(widths[i], displayLength(result, fn === "count" ? { header: "", type: "integer" } : col));
     });
-    if (!totalsSet.has(0)) {
+    if (totalFns[0] === undefined) {
       totalsRow.getCell(1).value = "Total";
     }
   }
@@ -264,7 +331,11 @@ function writeSheet(wb: ExcelJS.Workbook, sheet: SheetSpec, name: string): void 
     };
   }
   widths.forEach((w, i) => {
-    ws.getColumn(i + 1).width = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, w + 2));
+    const explicit = sheet.columns[i].width;
+    ws.getColumn(i + 1).width =
+      explicit !== undefined && Number.isFinite(explicit)
+        ? Math.min(MAX_COLUMN_WIDTH, Math.max(MIN_COLUMN_WIDTH, explicit))
+        : Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, w + 2));
   });
 }
 

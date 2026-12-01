@@ -13,7 +13,8 @@ metabase/.credentials-notes
 # Credentials, browser state, cookies
 credentials/
 chromeprofile/
-config/
+/config/
+/ronbot-mcp/config/
 *.cookies
 *.cookies.*
 *.cookie

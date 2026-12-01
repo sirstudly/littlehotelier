@@ -35,7 +35,8 @@ Cloudbeds mutations are never done from MCP. DB writes are limited to allowliste
 | `insert_job` | Allowlisted enqueue only (`email` / `to_emails` params accept aliases accounts/hannah/jay/ron) |
 | `enqueue_quarterly_evl_6plus_report` | Enqueue EVL nights-6+ room revenue xlsx email job (Edinburgh crh/hsh/rmb or all) |
 | `enqueue_channel_production_report` | Enqueue Channel Production xlsx email job (month vs same month in previous 2 years) |
-| `email_spreadsheet` | Build a formatted xlsx from agent-supplied table data and email it right away from the ronbot Gmail account |
+| `email_spreadsheet` | Build a formatted xlsx from agent-supplied table data and email it right away from the ronbot Gmail account (internal recipients only) |
+| `email_sql_report` | Run read-only SQL server-side (one query per sheet), build a formatted xlsx and email it (internal recipients only). Only when `RONBOT_SQL_RO_*` is set |
 | `describe_sql_tables` | List backoffice DB tables (tagged key / other / defunct) or one table's columns. Only when `RONBOT_SQL_RO_*` is set |
 | `run_sql` | One read-only ad-hoc SELECT on any table (row cap, 15s timeout). Only when `RONBOT_SQL_RO_*` is set |
 
@@ -122,12 +123,28 @@ Each value is either an address string or an object with the user's WhatsApp ide
 
 ### `email_spreadsheet`
 
-- Required: `to` (array of any valid addresses or aliases), `subject` (also the file name unless `filename` is given), `sheets` (1–10)
-- Each sheet: `name`, optional `title` / `subtitle`, `columns[]` (`header`, `type` = `text`\|`integer`\|`number`\|`currency`\|`percent`\|`date`, optional `decimals`), `rows` (arrays of string/number/null in column order, max 5000), optional `totals` (zero-based numeric column indexes, summed in a bold `SUM()` row) and `notes` (footnotes)
+- Required: `to` (array of internal addresses or aliases — see [Recipient policy](#recipient-policy)), `subject` (also the file name unless `filename` is given), `sheets` (1–10)
+- Each sheet: `name`, optional `title` / `subtitle`, `columns[]` (`header`, `type` = `text`\|`integer`\|`number`\|`currency`\|`percent`\|`date`, optional `decimals`, `width` 8–60, `wrap`, `negative_red`, `total` = `sum`\|`avg`\|`min`\|`max`\|`count`), `rows` (arrays of string/number/null in column order, max 5000), optional `totals` (zero-based numeric column indexes, summed in a bold `SUM()` row; a column's own `total` wins) and `notes` (footnotes)
 - Percent values are passed as 0–100; dates as `YYYY-MM-DD` (optionally with `HH:mm`); numeric strings like `£1,234.50` are parsed
 - Built in memory with `exceljs` (`src/reports/xlsx.ts`): bold header with fill, frozen header row, autofilter, £/%/date formats, auto column widths
 - Sent with `nodemailer` over Gmail SMTP (`src/reports/mailer.ts`) using an app password. Credentials come from GCP secrets `ronbot_gmail_user` / `ronbot_gmail_app_password`; locally `RONBOT_GMAIL_USER` / `RONBOT_GMAIL_APP_PASSWORD` override them. `RONBOT_REPORT_FROM_NAME` sets the sender name (default `Ronbot`). `RONBOT_REPORT_FROM_ADDRESS` optionally sends from an alias of the Gmail user; it must be listed under Gmail Settings → Accounts → "Send mail as", or Gmail rewrites From to the account address
 - Runs in the MCP process inside `ronbot-bridge`, independent of the hostel processors
+
+### `email_sql_report`
+
+Replaces ad-hoc shell report scripts: the SQL runs inside the MCP process, so rows never pass through the model and nothing is retyped.
+
+- Required: `to`, `subject`, `sheets` (1–10); optional `body`, `filename`, `requested_by`
+- Each sheet: `name`, `property` (`crh`\|`hsh`\|`rmb`\|`lsh`; cross-database joins still work), `sql` (one SELECT, validated like `run_sql`), optional `title` / `subtitle` / `notes` / `totals`, and `columns[]` by position with the same layout options as `email_spreadsheet` plus an optional `header` override. Types default from the SQL column type (decimal → `number`, int → `integer`, date/datetime → `date`); set `currency` / `percent` explicitly (percent is 0–100)
+- All maths belongs in SQL (VAT `/ 1.2`, nights proration, `ROUND`, `YEARWEEK`, `GROUP BY`); layout is declarative only, no code runs
+- Row cap 5000 per sheet and 30s per query (`runReportSelect` in `src/db/adhocSql.ts`). A truncated sheet fails the whole call and nothing is sent
+- Returns row counts, column types and a 3-row preview per sheet; the audit log records every query and recipient
+- Cloudbeds-live data (`list_transactions` etc.) is not in SQL: use `email_spreadsheet` for that
+- Offline checks: `npm run check:email-report`
+
+### Recipient policy
+
+`email_spreadsheet`, `email_sql_report`, both `enqueue_*_report` tools and `insert_job` / `create_job_scheduler` email params (`email`, `to_emails`) go through `src/email/recipientPolicy.ts`. After alias resolution an address is accepted only if its domain is exactly `macbackpackers.com` or `macbackpackerstours.com` (no subdomains), or it is the email of an alias in `config/email-aliases.json`. Override the domain list with `RONBOT_EMAIL_ALLOWED_DOMAINS` (comma-separated).
 
 ### `get_channel_production`
 
