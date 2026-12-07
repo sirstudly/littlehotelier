@@ -63,5 +63,11 @@ export function resolveInternalEmailParamInParameters(
   if (parameters.to_emails != null) {
     resolved.to_emails = resolveInternalRecipientList(parameters.to_emails).join(",");
   }
+  // Blank cc_emails clears the CC (used by update_job_scheduler / update_job_params).
+  if (parameters.cc_emails != null) {
+    resolved.cc_emails = parameters.cc_emails.trim() === ""
+      ? ""
+      : resolveInternalRecipientList(parameters.cc_emails).join(",");
+  }
   return resolved;
 }

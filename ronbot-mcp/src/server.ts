@@ -8,6 +8,7 @@ import {
   resolveInternalRecipientList,
 } from "./email/recipientPolicy.js";
 import { assertProperty, loadJobAllowlist, loadProperties } from "./config/properties.js";
+import { validateStayDigestParameters } from "./jobs/stayContactDigest.js";
 import {
   BOOKING_SQL_HINT,
   DEFUNCT_TABLES,
@@ -605,6 +606,7 @@ export function createServer(): McpServer {
         }
 
         const resolvedParameters = resolveInternalEmailParamInParameters(parameters);
+        validateStayDigestParameters(entry.classname, resolvedParameters);
         const jobId = await jobsDb.insertJob(property, entry.classname, resolvedParameters);
         audit("insert_job", {
           property,
@@ -673,8 +675,13 @@ export function createServer(): McpServer {
         assertProperty(property);
         const before = await jobsDb.getJob(property, job_id);
         if (!before) throw new Error(`Job ${job_id} not found`);
+        // Same recipient policy as create; digest params are checked on the merged result.
+        const resolvedSet = set ? resolveInternalEmailParamInParameters(set) : undefined;
+        const merged: Record<string, string> = { ...before.parameters, ...(resolvedSet ?? {}) };
+        for (const name of del ?? []) delete merged[name];
+        validateStayDigestParameters(before.classname, merged);
         const job = await jobsDb.updateJobParams(property, job_id, {
-          set,
+          set: resolvedSet,
           delete: del,
         });
         audit("update_job_params", {
@@ -732,6 +739,7 @@ export function createServer(): McpServer {
           }
         }
         const resolvedParameters = resolveInternalEmailParamInParameters(parameters);
+        validateStayDigestParameters(entry.classname, resolvedParameters);
         const row = await jobSchedulerDb.createJobScheduler(property, {
           classname: entry.classname,
           repeatTimeMinutes: repeat_time_minutes ?? null,
@@ -781,11 +789,16 @@ export function createServer(): McpServer {
         assertProperty(property);
         const before = await jobSchedulerDb.getJobScheduler(property, scheduler_id);
         if (!before) throw new Error(`Scheduler ${scheduler_id} not found`);
+        // Same recipient policy as create; digest params are checked on the merged result.
+        const resolvedSet = set ? resolveInternalEmailParamInParameters(set) : undefined;
+        const merged: Record<string, string> = { ...before.parameters, ...(resolvedSet ?? {}) };
+        for (const name of del ?? []) delete merged[name];
+        validateStayDigestParameters(before.classname, merged);
         const scheduler = await jobSchedulerDb.updateJobScheduler(property, scheduler_id, {
           active,
           repeatTimeMinutes: repeat_time_minutes,
           repeatDailyAt: repeat_daily_at,
-          set,
+          set: resolvedSet,
           delete: del,
         });
         audit("update_job_scheduler", {

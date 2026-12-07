@@ -74,6 +74,11 @@
     "requiredParams": ["year_month", "to_emails"],
     "description": "Build Channel Production xlsx (month vs same month in previous 2 years) and email it"
   },
+  "SendStayContactDigestEmailJob": {
+    "classname": "com.macbackpackers.jobs.SendStayContactDigestEmailJob",
+    "requiredParams": ["to_emails", "stay_date"],
+    "description": "Email guests in-house on stay_date: new bookings in the last booked_within_hours plus a cancelled block (last 24h). Optional: cc_emails, stop_after_date, columns (default reservation_id,email), subject, include_cancellations (default true)"
+  },
   "SyncBookingCreatedAnalyticsJob": {
     "classname": "com.macbackpackers.jobs.SyncBookingCreatedAnalyticsJob",
     "requiredParams": ["start_date", "end_date"],

@@ -523,6 +523,35 @@ public class GmailService {
     }
 
     /**
+     * Sends an HTML email to one or more recipients, with optional CC recipients, from the reception address.
+     *
+     * @param toAddresses recipient addresses (at least one)
+     * @param ccAddresses (optional) CC addresses
+     * @param subject subject of the email
+     * @param bodyHtml HTML body
+     * @throws IOException on send error
+     * @throws MessagingException on message creation exception
+     */
+    public synchronized void sendHtmlEmailToWithCc( List<String> toAddresses, List<String> ccAddresses, String subject,
+            String bodyHtml ) throws MessagingException, IOException {
+        if ( toAddresses == null || toAddresses.isEmpty() ) {
+            throw new MessagingException( "No recipients given" );
+        }
+        Session session = Session.getDefaultInstance( new Properties(), null );
+        MimeMessage email = new MimeMessage( session );
+        email.setFrom( new InternetAddress( gmailSendAddress, gmailSendName ) );
+        email.addRecipients( javax.mail.Message.RecipientType.TO, InternetAddress.parse( String.join( ",", toAddresses ) ) );
+        if ( ccAddresses != null && false == ccAddresses.isEmpty() ) {
+            email.addRecipients( javax.mail.Message.RecipientType.CC, InternetAddress.parse( String.join( ",", ccAddresses ) ) );
+        }
+        email.setSubject( subject );
+        email.setContent( bodyHtml, "text/html; charset=utf-8" );
+        Message message = createMessageWithEmail( email );
+        message = connectAsClient().users().messages().send( GMAIL_USER, message ).execute();
+        LOGGER.info( "Sent HTML message to {} cc {} : {}", toAddresses, ccAddresses, message.getId() );
+    }
+
+    /**
      * Create a MimeMessage using the parameters provided.
      *
      * @param toAddress email address of the receiver
