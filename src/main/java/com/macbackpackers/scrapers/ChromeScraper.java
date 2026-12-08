@@ -190,8 +190,19 @@ public class ChromeScraper {
                 || !driver.findElements( By.cssSelector( "a.property-id" ) ).isEmpty();
     }
 
+    private boolean isOnManagePage( WebDriver driver ) {
+        return driver.getCurrentUrl().contains( "/manage" );
+    }
+
     private boolean isOnMultiPropertyPicker( WebDriver driver ) {
         return !driver.findElements( By.cssSelector( "a.property-id" ) ).isEmpty();
+    }
+
+    private boolean isPostLoginDestination( WebDriver driver ) {
+        return isOnManagePage( driver )
+                || isOnMultiPropertyPicker( driver )
+                || driver.getCurrentUrl().contains( "/connect/" )
+                || isDashboardReady( driver );
     }
 
     private boolean isClassicDashboardReady( WebDriver driver ) {
@@ -223,27 +234,49 @@ public class ChromeScraper {
         return isClassicDashboardReady( driver ) || isNewDashboardReady( driver );
     }
 
+    private String cloudbedsOrigin( WebDriver driver ) {
+        String url = driver.getCurrentUrl();
+        int scheme = url.indexOf( "://" );
+        if ( scheme < 0 ) {
+            throw new UnrecoverableFault( "Cannot derive Cloudbeds origin from URL: " + url );
+        }
+        int pathStart = url.indexOf( '/', scheme + 3 );
+        return pathStart < 0 ? url : url.substring( 0, pathStart );
+    }
+
     /**
-     * Multi-property accounts land on /manage with {@code a.property-id} links. Open the configured
-     * property in the same tab (avoids target=_blank window handling).
+     * Multi-property accounts land on /manage. Open the configured property in the same tab
+     * (avoids target=_blank window handling). Prefer the picker link when present; otherwise
+     * navigate to {@code {origin}/connect/{propertyId}}.
      */
     private void openConfiguredPropertyIfNeeded( WebDriver driver, WebDriverWait wait ) {
-        wait.until( d -> isOnMultiPropertyPicker( d ) || isDashboardReady( d ) );
-        if ( false == isOnMultiPropertyPicker( driver ) ) {
+        try {
+            wait.until( this::isPostLoginDestination );
+        }
+        catch ( org.openqa.selenium.TimeoutException e ) {
+            LOGGER.error( "Timed out waiting for /manage or /connect after login. url={}, title={}",
+                    driver.getCurrentUrl(), driver.getTitle() );
+            logOktaMfaPageState( driver, "stuck before property picker/dashboard" );
+            throw e;
+        }
+
+        if ( false == isOnManagePage( driver ) && false == isOnMultiPropertyPicker( driver ) ) {
             return;
         }
+
         String propertyId = jsonRequestFactory.getPropertyId();
-        LOGGER.info( "Multi-property picker detected; opening property {}", propertyId );
+        LOGGER.info( "Multi-property picker detected (url={}); opening property {}",
+                driver.getCurrentUrl(), propertyId );
+
+        String href = null;
         List<WebElement> links = driver.findElements(
                 By.cssSelector( "a.property-id[data-prop='" + propertyId + "']" ) );
-        if ( links.isEmpty() ) {
-            throw new UnrecoverableFault(
-                    "Cloudbeds multi-property picker does not list property id " + propertyId );
+        if ( !links.isEmpty() ) {
+            href = links.get( 0 ).getAttribute( "href" );
         }
-        String href = links.get( 0 ).getAttribute( "href" );
         if ( StringUtils.isBlank( href ) ) {
-            throw new UnrecoverableFault(
-                    "Cloudbeds property link for id " + propertyId + " has no href" );
+            href = cloudbedsOrigin( driver ) + "/connect/" + propertyId;
+            LOGGER.info( "Property link not found for id {}; navigating directly to {}", propertyId, href );
         }
         driver.get( href );
         LOGGER.info( "Opened property dashboard URL {}", driver.getCurrentUrl() );
@@ -375,6 +408,16 @@ public class ChromeScraper {
                     nextButton = driver.findElement( By.cssSelector(
                             "input[type='submit'].button-primary, button[type='submit'].button-primary" ) );
                     nextButton.click();
+                    try {
+                        wait.until( this::isPostLoginDestination );
+                    }
+                    catch ( org.openqa.selenium.TimeoutException e ) {
+                        LOGGER.error( "Timed out after MFA submit. url={}, title={}",
+                                driver.getCurrentUrl(), driver.getTitle() );
+                        logOktaMfaPageState( driver, "after MFA submit" );
+                        throw e;
+                    }
+                    LOGGER.info( "After MFA submit, URL is {}", driver.getCurrentUrl() );
                 }
             }
 
