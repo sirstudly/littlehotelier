@@ -894,7 +894,7 @@ public class PaymentProcessorService {
         if ( false == cbReservation.isCardDetailsPresent() ) {
             cbReservation = copyCardDetailsToCloudbeds( webClient, cbReservation );
             // many captcha challenges make automating this on the production host very challenging
-            throw new MissingUserDataException( "No active card on file." );
+            //throw new MissingUserDataException( "No active card on file." );
         }
         if ( false == "Booking.com".equals( cbReservation.getSourceName() ) ) {
             throw new MissingUserDataException( "Unsupported source " + cbReservation.getSourceName() );
