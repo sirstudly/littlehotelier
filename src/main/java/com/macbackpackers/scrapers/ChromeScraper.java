@@ -182,6 +182,81 @@ public class ChromeScraper {
                         By.xpath( "//input[@name='credentials.passcode' and not(@type='password')]" ) ) ) );
     }
 
+    private String oktaMfaErrorText( WebDriver driver ) {
+        List<WebElement> errors = driver.findElements( By.cssSelector(
+                ".o-form-error-container, .okta-form-infobox-error, .infobox-error, [role='alert']" ) );
+        return errors.stream()
+                .map( e -> StringUtils.trimToEmpty( e.getText() ) )
+                .filter( StringUtils::isNotBlank )
+                .distinct()
+                .collect( Collectors.joining( " | " ) );
+    }
+
+    private boolean hasOktaMfaError( WebDriver driver ) {
+        String text = oktaMfaErrorText( driver ).toLowerCase();
+        return text.contains( "doesn't match" )
+                || text.contains( "does not match" )
+                || text.contains( "we found some errors" )
+                || text.contains( "invalid code" )
+                || text.contains( "unable to sign in" );
+    }
+
+    /**
+     * Enter and submit the Okta MFA code. Retries once with a freshly generated TOTP on mismatch.
+     */
+    private void submitOktaMfaCode( WebDriver driver, WebDriverWait wait, By totpInput,
+            boolean useTotp, String initialTotp ) throws Exception {
+        String code = initialTotp;
+        for ( int attempt = 1 ; attempt <= 2 ; attempt++ ) {
+            if ( useTotp ) {
+                if ( attempt > 1 || StringUtils.isBlank( code ) ) {
+                    code = authService.fetchCloudbedsGoogleAuth2faCode();
+                }
+                if ( StringUtils.isBlank( code ) ) {
+                    throw new MissingUserDataException( "Missing Cloudbeds Google Authenticator TOTP" );
+                }
+                LOGGER.info( "Attempting TOTP verification (attempt {}): {}", attempt, code );
+            }
+            else {
+                LOGGER.info( "Attempting email/SMS verification (attempt {})", attempt );
+                code = authService.fetchCloudbeds2FACode(
+                        appContext.getBean( "webClientForCloudbeds", WebClient.class ) );
+            }
+
+            WebElement scaCode = driver.findElement( totpInput );
+            scaCode.clear();
+            scaCode.sendKeys( code );
+
+            WebElement nextButton = driver.findElement( By.cssSelector(
+                    "input[type='submit'].button-primary, button[type='submit'].button-primary" ) );
+            nextButton.click();
+
+            try {
+                wait.until( d -> isPostLoginDestination( d ) || hasOktaMfaError( d ) );
+            }
+            catch ( org.openqa.selenium.TimeoutException e ) {
+                LOGGER.error( "Timed out after MFA submit. url={}, title={}, errors={}",
+                        driver.getCurrentUrl(), driver.getTitle(), oktaMfaErrorText( driver ) );
+                logOktaMfaPageState( driver, "after MFA submit" );
+                throw e;
+            }
+
+            if ( isPostLoginDestination( driver ) ) {
+                LOGGER.info( "After MFA submit, URL is {}", driver.getCurrentUrl() );
+                return;
+            }
+
+            String errors = oktaMfaErrorText( driver );
+            LOGGER.warn( "Okta MFA rejected code on attempt {}: {}", attempt, errors );
+            if ( attempt == 2 || false == useTotp ) {
+                logOktaMfaPageState( driver, "MFA code rejected" );
+                throw new UnrecoverableFault( "Cloudbeds Okta MFA failed: " + errors );
+            }
+            // Brief pause so the next TOTP window can roll if we hit a boundary.
+            Thread.sleep( 1500 );
+        }
+    }
+
     /** Already past login: single-property dashboard, multi-property picker, or property links. */
     private boolean isAlreadyAuthenticated( WebDriver driver ) {
         String url = driver.getCurrentUrl();
@@ -381,8 +456,6 @@ public class ChromeScraper {
                         logOktaMfaPageState( driver, "post-password MFA step did not appear within 60s" );
                     }
 
-                    String googleAuth2faCode = authService.fetchCloudbedsGoogleAuth2faCode();
-                    boolean useTotp = StringUtils.isNotBlank( googleAuth2faCode );
                     clickOktaGoogleAuthenticatorIfShown( driver );
 
                     // MFA code: POST /idp/idx/challenge/answer with credentials.passcode (TOTP or email OTP)
@@ -395,29 +468,10 @@ public class ChromeScraper {
                         throw e;
                     }
 
-                    WebElement scaCode = driver.findElement( totpInput );
-                    if ( useTotp ) {
-                        LOGGER.info( "Attempting TOTP verification: " + googleAuth2faCode );
-                        scaCode.sendKeys( googleAuth2faCode );
-                    } else {
-                        LOGGER.info( "Attempting email/SMS verification" );
-                        String otp = authService.fetchCloudbeds2FACode( appContext.getBean( "webClientForCloudbeds", WebClient.class ) );
-                        scaCode.sendKeys( otp );
-                    }
-
-                    nextButton = driver.findElement( By.cssSelector(
-                            "input[type='submit'].button-primary, button[type='submit'].button-primary" ) );
-                    nextButton.click();
-                    try {
-                        wait.until( this::isPostLoginDestination );
-                    }
-                    catch ( org.openqa.selenium.TimeoutException e ) {
-                        LOGGER.error( "Timed out after MFA submit. url={}, title={}",
-                                driver.getCurrentUrl(), driver.getTitle() );
-                        logOktaMfaPageState( driver, "after MFA submit" );
-                        throw e;
-                    }
-                    LOGGER.info( "After MFA submit, URL is {}", driver.getCurrentUrl() );
+                    // Fetch TOTP only after the challenge form is ready so the code is as fresh as possible.
+                    String googleAuth2faCode = authService.fetchCloudbedsGoogleAuth2faCode();
+                    boolean useTotp = StringUtils.isNotBlank( googleAuth2faCode );
+                    submitOktaMfaCode( driver, wait, totpInput, useTotp, googleAuth2faCode );
                 }
             }
 
