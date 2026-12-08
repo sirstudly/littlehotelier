@@ -182,6 +182,109 @@ public class ChromeScraper {
                         By.xpath( "//input[@name='credentials.passcode' and not(@type='password')]" ) ) ) );
     }
 
+    /** Already past login: single-property dashboard, multi-property picker, or property links. */
+    private boolean isAlreadyAuthenticated( WebDriver driver ) {
+        String url = driver.getCurrentUrl();
+        return url.contains( "/connect/" )
+                || url.contains( "/manage" )
+                || !driver.findElements( By.cssSelector( "a.property-id" ) ).isEmpty();
+    }
+
+    private boolean isOnMultiPropertyPicker( WebDriver driver ) {
+        return !driver.findElements( By.cssSelector( "a.property-id" ) ).isEmpty();
+    }
+
+    private boolean isClassicDashboardReady( WebDriver driver ) {
+        return !driver.findElements( By.id( "tab_arrivals-today" ) ).isEmpty();
+    }
+
+    private boolean isNewDashboardReady( WebDriver driver ) {
+        if ( false == driver.getCurrentUrl().contains( "/connect/" ) ) {
+            return false;
+        }
+        JavascriptExecutor js = (JavascriptExecutor) driver;
+        Boolean hasDataApp = (Boolean) js.executeScript(
+                "return document.body != null && document.body.hasAttribute('data-app');" );
+        if ( Boolean.TRUE.equals( hasDataApp ) ) {
+            return true;
+        }
+        // New SPA shell sets APP_ROOT_ENV in the initial HTML; require it so a blank mid-navigation
+        // /connect/ URL is not treated as ready before the shell arrives.
+        Boolean hasAppRoot = (Boolean) js.executeScript(
+                "return !!(window.APP_ROOT_ENV && window.APP_ROOT_ENV.PROPERTY_ID);" );
+        if ( false == Boolean.TRUE.equals( hasAppRoot ) ) {
+            return false;
+        }
+        List<WebElement> loader = driver.findElements( By.id( "appLoadIndicator" ) );
+        return loader.isEmpty() || false == loader.get( 0 ).isDisplayed();
+    }
+
+    private boolean isDashboardReady( WebDriver driver ) {
+        return isClassicDashboardReady( driver ) || isNewDashboardReady( driver );
+    }
+
+    /**
+     * Multi-property accounts land on /manage with {@code a.property-id} links. Open the configured
+     * property in the same tab (avoids target=_blank window handling).
+     */
+    private void openConfiguredPropertyIfNeeded( WebDriver driver, WebDriverWait wait ) {
+        wait.until( d -> isOnMultiPropertyPicker( d ) || isDashboardReady( d ) );
+        if ( false == isOnMultiPropertyPicker( driver ) ) {
+            return;
+        }
+        String propertyId = jsonRequestFactory.getPropertyId();
+        LOGGER.info( "Multi-property picker detected; opening property {}", propertyId );
+        List<WebElement> links = driver.findElements(
+                By.cssSelector( "a.property-id[data-prop='" + propertyId + "']" ) );
+        if ( links.isEmpty() ) {
+            throw new UnrecoverableFault(
+                    "Cloudbeds multi-property picker does not list property id " + propertyId );
+        }
+        String href = links.get( 0 ).getAttribute( "href" );
+        if ( StringUtils.isBlank( href ) ) {
+            throw new UnrecoverableFault(
+                    "Cloudbeds property link for id " + propertyId + " has no href" );
+        }
+        driver.get( href );
+        LOGGER.info( "Opened property dashboard URL {}", driver.getCurrentUrl() );
+    }
+
+    private void saveCloudbedsSession( WebDriver driver, String propertyId ) throws Exception {
+        Cookie hc = driver.manage().getCookieNamed( "hotel_name" );
+        if ( hc == null ) {
+            try {
+                new WebDriverWait( driver, Duration.ofSeconds( 10 ) )
+                        .until( d -> d.manage().getCookieNamed( "hotel_name" ) != null );
+                hc = driver.manage().getCookieNamed( "hotel_name" );
+            }
+            catch ( org.openqa.selenium.TimeoutException e ) {
+                // New dashboard may not set the legacy hotel_name cookie.
+            }
+        }
+        if ( hc != null ) {
+            LOGGER.info( "PROPERTY NAME is: " + URLDecoder.decode( hc.getValue(), "UTF-8" ) );
+        }
+        else {
+            String url = driver.getCurrentUrl();
+            boolean onConfiguredProperty = url.contains( "/connect/" + propertyId );
+            boolean hasCookies = false == driver.manage().getCookies().isEmpty();
+            if ( onConfiguredProperty && hasCookies ) {
+                LOGGER.warn( "hotel_name cookie not set after dashboard load on {}; saving session anyway", url );
+            }
+            else {
+                LOGGER.info( "Hostel cookie not set? Currently on " + url );
+                throw new UnrecoverableFault( "Failed login. Hostel cookie not set." );
+            }
+        }
+
+        jsonRequestFactory.setCookies(
+                driver.manage().getCookies().stream()
+                        .map( c -> c.getName() + "=" + c.getValue() )
+                        .collect( Collectors.joining( ";" ) ) );
+        jsonRequestFactory.setUserAgent(
+                (String) ( (JavascriptExecutor) driver ).executeScript( "return navigator.userAgent;" ) );
+    }
+
     public synchronized void loginToCloudbedsAndSaveSession() throws Exception {
 
         String username = dao.getOption( "hbo_cloudbeds_username" );
@@ -198,7 +301,8 @@ public class ChromeScraper {
             // we need to navigate first before loading the cookies for that domain
             driver.get( "https://hotels.cloudbeds.com/auth/login" );
             LOGGER.info( "Current URL is " + driver.getCurrentUrl() );
-            if ( false == driver.getCurrentUrl().contains( "/connect/" ) ) { // will redirect to dashboard if we're already logged in
+            // Already logged in may redirect to /connect/{id} or multi-property /manage
+            if ( false == isAlreadyAuthenticated( driver ) ) {
                 LOGGER.info( "Current URL is " + driver.getCurrentUrl() );
                 // 1) Cloudbeds login page: HAR POST /auth/verify_mfa { email } — field id="email", then submit button
                 wait.until( presenceOfElementLocated( By.id( "email" ) ) );
@@ -236,7 +340,7 @@ public class ChromeScraper {
                 wait.until( stalenessOf( nextButton ) );
                 LOGGER.info( "After password submit, URL is {}", driver.getCurrentUrl() );
 
-                if ( false == driver.getCurrentUrl().contains( "/connect/" ) ) {
+                if ( false == isAlreadyAuthenticated( driver ) ) {
                     try {
                         waitForPostPasswordMfaStep( driver );
                     }
@@ -274,24 +378,12 @@ public class ChromeScraper {
                 }
             }
 
+            openConfiguredPropertyIfNeeded( driver, wait );
+
             LOGGER.info( "Loading dashboard..." );
-            wait.until( presenceOfElementLocated( By.id( "tab_arrivals-today" ) ) );
+            wait.until( this::isDashboardReady );
 
-            // if we're actually logged in, we should be able to get the hostel name
-            Cookie hc = driver.manage().getCookieNamed( "hotel_name" );
-            if ( hc == null ) {
-                LOGGER.info( "Hostel cookie not set? Currently on " + driver.getCurrentUrl() );
-                throw new UnrecoverableFault( "Failed login. Hostel cookie not set." );
-            }
-            LOGGER.info( "PROPERTY NAME is: " + URLDecoder.decode( hc.getValue(), "UTF-8" ) );
-
-            // save credentials to disk so we don't need to do this again
-            jsonRequestFactory.setCookies(
-                    driver.manage().getCookies().stream()
-                            .map( c -> c.getName() + "=" + c.getValue() )
-                            .collect( Collectors.joining( ";" ) ) );
-            jsonRequestFactory.setUserAgent(
-                    (String) ( (JavascriptExecutor) driver ).executeScript( "return navigator.userAgent;" ) );
+            saveCloudbedsSession( driver, jsonRequestFactory.getPropertyId() );
         }
     }
 }

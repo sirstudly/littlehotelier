@@ -176,7 +176,8 @@ const MAX_PARAM_VALUE_LEN = 255;
 /** Ops-safe transitions for WhatsApp / MCP. Never set completed or processing from chat. */
 const ALLOWED_TRANSITIONS: Record<string, ReadonlySet<string>> = {
   aborted: new Set(["submitted", "retry", "paused", "failed", "processing"]),
-  paused: new Set(["submitted", "retry"]),
+  // processing→paused: stuck jobs after a killed processor
+  paused: new Set(["submitted", "retry", "processing"]),
   submitted: new Set(["failed", "aborted", "paused", "retry", "completed"]),
   retry: new Set(["processing", "failed", "aborted"]),
 };
