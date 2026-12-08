@@ -367,6 +367,10 @@ services:
       - GCP_PROJECT_ID=${GCP_PROJECT_ID:-macbackpackers-backoffice}
       - RONBOT_READ_API_URL=http://ronbot-read-api:8080
       - RONBOT_TOKEN=${RONBOT_TOKEN:-}
+      # Booking.com 2FA: WhatsApp codes from BDC_2FA_CHAT_ID → bdc-scraper
+      - BDC_SCRAPER_URL=${BDC_SCRAPER_URL:-}
+      - BDC_SCRAPER_TOKEN=${BDC_SCRAPER_TOKEN:-}
+      - BDC_2FA_CHAT_ID=${BDC_2FA_CHAT_ID:-}
       - RONBOT_MCP_ENTRY=/app/ronbot-mcp/dist/index.js
       - REPO_ROOT=/app/repo
       - LOG_DIR_CRH=/logs/crh

@@ -22,6 +22,7 @@ import {
 } from "./transcript.js";
 import { isDirectChat, shouldHandle } from "./triggers.js";
 import { resolveRequester, type Requester } from "./users.js";
+import { tryHandleBdc2fa } from "./bdc2fa.js";
 import { WahaClient } from "./waha/client.js";
 import { startSessionMonitor } from "./waha/sessionMonitor.js";
 import { normalizeInbound, type WahaWebhookEvent } from "./waha/types.js";
@@ -182,6 +183,9 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
 
   const msg = normalizeInbound(event);
   if (!msg) return;
+
+  // Booking.com 2FA codes from the dedicated alert chat → bdc-scraper (no agent).
+  if (await tryHandleBdc2fa(msg, waha)) return;
 
   const chatId = normalizeJid(msg.chatId);
   const senderId = normalizeJid(msg.senderId);

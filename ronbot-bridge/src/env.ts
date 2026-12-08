@@ -202,6 +202,13 @@ export const config = {
   gcpProjectId: env("GCP_PROJECT_ID", "macbackpackers-backoffice"),
   ronbotReadApiUrl: env("RONBOT_READ_API_URL", "http://127.0.0.1:8080"),
   ronbotToken: env("RONBOT_TOKEN"),
+  /**
+   * Forward WhatsApp 2FA codes from this chat to bookingcomscraper.
+   * Hidden when URL/token/chat blank. Chat id must match scraper's WAHA_CHAT_ID.
+   */
+  bdcScraperUrl: env("BDC_SCRAPER_URL"),
+  bdcScraperToken: env("BDC_SCRAPER_TOKEN"),
+  bdc2faChatId: env("BDC_2FA_CHAT_ID"),
   logDirCrh: env("LOG_DIR_CRH", path.join(repoRootDefault, "logs", "crh")),
   logDirHsh: env("LOG_DIR_HSH", path.join(repoRootDefault, "logs", "hsh")),
   logDirRmb: env("LOG_DIR_RMB", path.join(repoRootDefault, "logs", "rmb")),
