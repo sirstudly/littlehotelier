@@ -36,7 +36,12 @@ export async function tryHandleBdc2fa(
   if (!isBdc2faChat(msg.chatId)) return false;
 
   const code = parseBdc2faCode(msg.body);
-  if (!code) return false;
+  if (!code) {
+    console.log(
+      `bdc-2fa chat matched but body is not a code chat=${normalizeJid(msg.chatId)} bodyLen=${(msg.body ?? "").length}`,
+    );
+    return false;
+  }
 
   const url = `${config.bdcScraperUrl.replace(/\/$/, "")}/bdc/v1/session/2fa`;
   console.log(`bdc-2fa forwarding code to ${url} chat=${normalizeJid(msg.chatId)}`);

@@ -208,7 +208,7 @@ export const config = {
    */
   bdcScraperUrl: env("BDC_SCRAPER_URL"),
   bdcScraperToken: env("BDC_SCRAPER_TOKEN"),
-  bdc2faChatId: env("BDC_2FA_CHAT_ID"),
+  bdc2faChatId: normalizeBdc2faChatId(env("BDC_2FA_CHAT_ID")),
   logDirCrh: env("LOG_DIR_CRH", path.join(repoRootDefault, "logs", "crh")),
   logDirHsh: env("LOG_DIR_HSH", path.join(repoRootDefault, "logs", "hsh")),
   logDirRmb: env("LOG_DIR_RMB", path.join(repoRootDefault, "logs", "rmb")),
@@ -280,4 +280,9 @@ export function normalizeJid(id: string): string {
     jid = jid.replace(/@s\.whatsapp\.net$/, "@c.us");
   }
   return jid;
+}
+
+/** Strip leading `=` from dotenv typos like `BDC_2FA_CHAT_ID==1203…@g.us`. */
+export function normalizeBdc2faChatId(raw: string): string {
+  return raw.trim().replace(/^=+/, "");
 }

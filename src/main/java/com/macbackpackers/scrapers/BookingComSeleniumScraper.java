@@ -284,7 +284,10 @@ public class BookingComSeleniumScraper {
         return url != null && (
                 url.startsWith( "https://account.booking.com/sign-in/verification" )
                         || url.startsWith( "https://secure-admin.booking.com/2fa/" )
-                        || url.contains( "account.booking.com/auth-assurance" ) );
+                        || url.contains( "account.booking.com/auth-assurance" )
+                        // Auth0 Universal Login MFA (Secure Admin) — e.g. /u/mfa-phone-challenge
+                        || url.contains( "auth.booking.com/u/mfa-" )
+                        || url.matches( "(?i).*auth\\.booking\\.com/.*mfa.*" ) );
     }
 
     /**
