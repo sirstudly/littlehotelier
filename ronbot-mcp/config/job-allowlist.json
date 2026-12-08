@@ -35,6 +35,14 @@
     ],
     "description": "Copy Booking.com (or channel) card details into Cloudbeds for a reservation"
   },
+  "PrepaidChargeJob": {
+    "classname": "com.macbackpackers.jobs.PrepaidChargeJob",
+    "requiredParams": [
+      "reservation_id",
+      "amount"
+    ],
+    "description": "Charge prepaid/VCC booking on Cloudbeds for the given amount (overrides VCC balance)"
+  },
   "PrepaidRefundJob": {
     "classname": "com.macbackpackers.jobs.PrepaidRefundJob",
     "requiredParams": [

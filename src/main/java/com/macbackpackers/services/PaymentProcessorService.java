@@ -892,7 +892,7 @@ public class PaymentProcessorService {
         }
 
         if ( false == cbReservation.isCardDetailsPresent() ) {
-//            cbReservation = copyCardDetailsToCloudbeds( webClient, cbReservation );
+            cbReservation = copyCardDetailsToCloudbeds( webClient, cbReservation );
             // many captcha challenges make automating this on the production host very challenging
             throw new MissingUserDataException( "No active card on file." );
         }
