@@ -1,5 +1,6 @@
 package com.macbackpackers.jobs;
 
+import com.macbackpackers.scrapers.BookingComScraperClient;
 import com.macbackpackers.scrapers.BookingComSeleniumScraper;
 import jakarta.persistence.DiscriminatorValue;
 import jakarta.persistence.Entity;
@@ -12,7 +13,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import java.time.Duration;
 
 /**
- * Keeps the Booking.com Chrome profile warm by opening groups home via Selenium.
+ * Keeps the Booking.com Chrome profile warm by opening groups home via Selenium
+ * (or via the remote {@code bookingcomscraper} service when configured).
  * Cold sessions may auto-recover via 2captcha AWS WAF solve + SMS/phone 2FA
  * ({@code hbo_bdc_2facode}). Failure means the solver/2FA pipeline is broken — not
  * necessarily that a manual Chrome profile re-seed is required.
@@ -30,10 +32,18 @@ public class BDCSeleniumVerifyLoginJob extends AbstractJob {
 
     @Autowired
     @Transient
+    private BookingComScraperClient bdcScraperClient;
+
+    @Autowired
+    @Transient
     private GenericObjectPool<WebDriver> driverFactory;
 
     @Override
     public void processJob() throws Exception {
+        if ( bdcScraperClient.isEnabled() ) {
+            bdcScraperClient.verifyLogin();
+            return;
+        }
         WebDriver driver = driverFactory.borrowObject();
         try {
             WebDriverWait wait = new WebDriverWait( driver, Duration.ofSeconds( MAX_WAIT_SECONDS ) );

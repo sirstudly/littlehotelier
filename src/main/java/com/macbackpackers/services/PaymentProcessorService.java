@@ -29,6 +29,7 @@ import com.macbackpackers.jobs.SendNonRefundableSuccessfulEmailJob;
 import com.macbackpackers.jobs.SendRefundSuccessfulEmailJob;
 import com.macbackpackers.jobs.SendStripePaymentConfirmationEmailJob;
 import com.macbackpackers.jobs.SendTemplatedEmailJob;
+import com.macbackpackers.scrapers.BookingComScraperClient;
 import com.macbackpackers.scrapers.BookingComSeleniumScraper;
 import com.macbackpackers.scrapers.CloudbedsScraper;
 import com.macbackpackers.scrapers.HostelworldScraper;
@@ -119,6 +120,9 @@ public class PaymentProcessorService {
 
     @Autowired
     private BookingComSeleniumScraper bdcSeleniumScraper;
+
+    @Autowired
+    private BookingComScraperClient bdcScraperClient;
 
     @Autowired
     private GenericObjectPool<WebDriver> webDriverPool;
@@ -304,14 +308,21 @@ public class PaymentProcessorService {
 
         LOGGER.info( "Retrieving BDC customer card details for BDC#" + cbReservation.getThirdPartyIdentifier() );
         CardDetails ccDetails;
-        WebDriver driver = webDriverPool.borrowObject();
-        try {
-            WebDriverWait wait = new WebDriverWait( driver, Duration.ofSeconds( chromeMaxWaitSeconds ) );
-            ccDetails = bdcSeleniumScraper.returnCardDetailsForBooking(
-                    driver, wait, cbReservation.getThirdPartyIdentifier() );
+        if ( bdcScraperClient.isEnabled() ) {
+            String hotelId = wordpressDAO.getMandatoryOption( "hbo_bdc_hotel_id" );
+            ccDetails = bdcScraperClient.returnCardDetailsForBooking(
+                    hotelId, cbReservation.getThirdPartyIdentifier() );
         }
-        finally {
-            webDriverPool.returnObject( driver );
+        else {
+            WebDriver driver = webDriverPool.borrowObject();
+            try {
+                WebDriverWait wait = new WebDriverWait( driver, Duration.ofSeconds( chromeMaxWaitSeconds ) );
+                ccDetails = bdcSeleniumScraper.returnCardDetailsForBooking(
+                        driver, wait, cbReservation.getThirdPartyIdentifier() );
+            }
+            finally {
+                webDriverPool.returnObject( driver );
+            }
         }
 
         LOGGER.info( "Retrieved card: " + new BasicCardMask().applyCardMask( ccDetails.getCardNumber() )
@@ -909,13 +920,20 @@ public class PaymentProcessorService {
             }
             else {
                 LOGGER.info( "Looks like a prepaid card... Looking up actual value to charge on BDC" );
-                WebDriver driver = webDriverPool.borrowObject();
-                try {
-                    WebDriverWait wait = new WebDriverWait( driver, Duration.ofSeconds( chromeMaxWaitSeconds ) );
-                    amountToCharge = bdcSeleniumScraper.getVirtualCardBalance( driver, wait, cbReservation.getThirdPartyIdentifier() );
+                if ( bdcScraperClient.isEnabled() ) {
+                    String hotelId = wordpressDAO.getMandatoryOption( "hbo_bdc_hotel_id" );
+                    amountToCharge = bdcScraperClient.getVirtualCardBalance(
+                            hotelId, cbReservation.getThirdPartyIdentifier() );
                 }
-                finally {
-                    webDriverPool.returnObject( driver );
+                else {
+                    WebDriver driver = webDriverPool.borrowObject();
+                    try {
+                        WebDriverWait wait = new WebDriverWait( driver, Duration.ofSeconds( chromeMaxWaitSeconds ) );
+                        amountToCharge = bdcSeleniumScraper.getVirtualCardBalance( driver, wait, cbReservation.getThirdPartyIdentifier() );
+                    }
+                    finally {
+                        webDriverPool.returnObject( driver );
+                    }
                 }
                 LOGGER.info( "VCC balance is " + cloudbedsScraper.getCurrencyFormat().format( amountToCharge ) + "." );
             }

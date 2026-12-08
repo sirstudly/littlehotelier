@@ -36,6 +36,7 @@ import com.macbackpackers.jobs.SendGuestRegistrationJob;
 import com.macbackpackers.jobs.SendPaymentLinkEmailJob;
 import com.macbackpackers.jobs.SendTemplatedEmailJob;
 import com.macbackpackers.scrapers.BookingComScraper;
+import com.macbackpackers.scrapers.BookingComScraperClient;
 import com.macbackpackers.scrapers.BookingComSeleniumScraper;
 import com.macbackpackers.scrapers.CloudbedsJsonRequestFactory;
 import com.macbackpackers.scrapers.CloudbedsRoomBedSyncMapper;
@@ -134,6 +135,9 @@ public class CloudbedsService {
 
     @Autowired
     private BookingComSeleniumScraper bdcSeleniumScraper;
+
+    @Autowired
+    private BookingComScraperClient bdcScraperClient;
 
     @Autowired
     private GenericObjectPool<WebDriver> webDriverPool;
@@ -492,6 +496,10 @@ public class CloudbedsService {
      * @throws Exception
      */
     public List<BookingComVCCToCharge> getAllChargeableVCCsFromBDC() throws Exception {
+        if ( bdcScraperClient.isEnabled() ) {
+            String hotelId = dao.getMandatoryOption( "hbo_bdc_hotel_id" );
+            return bdcScraperClient.getAllVCCBookingsThatCanBeCharged( hotelId );
+        }
         WebDriver driver = webDriverPool.borrowObject();
         try {
             WebDriverWait wait = new WebDriverWait( driver, Duration.ofSeconds( chromeMaxWaitSeconds ) );
@@ -570,13 +578,19 @@ public class CloudbedsService {
      */
     public List<BookingComRefundRequest> getAllVCCBookingsThatMustBeRefunded() throws Exception {
         List<BookingComRefundRequest> refunds;
-        WebDriver driver = webDriverPool.borrowObject();
-        try {
-            WebDriverWait wait = new WebDriverWait( driver, Duration.ofSeconds( chromeMaxWaitSeconds ) );
-            refunds = bdcSeleniumScraper.getAllVCCBookingsThatMustBeRefunded( driver, wait );
+        if ( bdcScraperClient.isEnabled() ) {
+            String hotelId = dao.getMandatoryOption( "hbo_bdc_hotel_id" );
+            refunds = bdcScraperClient.getAllVCCBookingsThatMustBeRefunded( hotelId );
         }
-        finally {
-            webDriverPool.returnObject( driver );
+        else {
+            WebDriver driver = webDriverPool.borrowObject();
+            try {
+                WebDriverWait wait = new WebDriverWait( driver, Duration.ofSeconds( chromeMaxWaitSeconds ) );
+                refunds = bdcSeleniumScraper.getAllVCCBookingsThatMustBeRefunded( driver, wait );
+            }
+            finally {
+                webDriverPool.returnObject( driver );
+            }
         }
         return refunds.stream()
                 .map( rr -> {
@@ -1827,8 +1841,15 @@ public class CloudbedsService {
                 return;
             }
 
-            try (WebClient webClientForBDC = appContext.getBean( "webClientForBDC", WebClient.class )) {
-                bdcScraper.markCreditCardAsInvalid( webClientForBDC, r.getThirdPartyIdentifier(), r.getCreditCardLast4Digits() );
+            if ( bdcScraperClient.isEnabled() ) {
+                String hotelId = dao.getMandatoryOption( "hbo_bdc_hotel_id" );
+                bdcScraperClient.markCreditCardAsInvalid(
+                        hotelId, r.getThirdPartyIdentifier(), r.getCreditCardLast4Digits() );
+            }
+            else {
+                try (WebClient webClientForBDC = appContext.getBean( "webClientForBDC", WebClient.class )) {
+                    bdcScraper.markCreditCardAsInvalid( webClientForBDC, r.getThirdPartyIdentifier(), r.getCreditCardLast4Digits() );
+                }
             }
 
             // if we got this far, then we've updated BDC. leave a note as well...

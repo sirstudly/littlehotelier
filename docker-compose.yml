@@ -50,6 +50,8 @@ services:
       - SHAREDDB_HOST=mysql-tailscale
       - ANALYTICSDB_HOST=mysql-tailscale
       - RONBOT_TOKEN=${RONBOT_TOKEN:-}
+      - BDC_SCRAPER_URL=${BDC_SCRAPER_URL:-}
+      - BDC_SCRAPER_TOKEN=${BDC_SCRAPER_TOKEN:-}
     volumes:
       - ./logs/crh:/app/logs
       - ./chromeprofile/crh:/app/chromeprofile
@@ -102,6 +104,8 @@ services:
       - SHAREDDB_HOST=mysql-tailscale
       - ANALYTICSDB_HOST=mysql-tailscale
       - RONBOT_TOKEN=${RONBOT_TOKEN:-}
+      - BDC_SCRAPER_URL=${BDC_SCRAPER_URL:-}
+      - BDC_SCRAPER_TOKEN=${BDC_SCRAPER_TOKEN:-}
     volumes:
       - ./logs/hsh:/app/logs
       - ./chromeprofile/hsh:/app/chromeprofile
@@ -153,6 +157,8 @@ services:
       - SHAREDDB_HOST=mysql-tailscale
       - ANALYTICSDB_HOST=mysql-tailscale
       - RONBOT_TOKEN=${RONBOT_TOKEN:-}
+      - BDC_SCRAPER_URL=${BDC_SCRAPER_URL:-}
+      - BDC_SCRAPER_TOKEN=${BDC_SCRAPER_TOKEN:-}
     volumes:
       - ./logs/rmb:/app/logs
       - ./chromeprofile/rmb:/app/chromeprofile
@@ -204,6 +210,8 @@ services:
       - SHAREDDB_HOST=mysql-tailscale
       - ANALYTICSDB_HOST=mysql-tailscale
       - RONBOT_TOKEN=${RONBOT_TOKEN:-}
+      - BDC_SCRAPER_URL=${BDC_SCRAPER_URL:-}
+      - BDC_SCRAPER_TOKEN=${BDC_SCRAPER_TOKEN:-}
     volumes:
       - ./logs/lsh:/app/logs
       - ./chromeprofile/lsh:/app/chromeprofile
