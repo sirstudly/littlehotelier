@@ -12,6 +12,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 
 import com.macbackpackers.beans.JobStatus;
 import com.macbackpackers.beans.cloudbeds.responses.Reservation;
+import com.macbackpackers.dao.WordPressDAO;
 import com.macbackpackers.services.CloudbedsService;
 
 /**
@@ -36,13 +37,7 @@ public class CreatePrepaidChargeJob extends AbstractJob {
             // BDC login not available; check BDC bookings which checkin/checkout for today
             cloudbedsService.getAllVCCBookingsThatCanBeCharged()
                     .stream()
-                    .forEach( r -> {
-                        LOGGER.info( "Creating a PrepaidChargeJob for booking " + r );
-                        PrepaidChargeJob chargeJob = new PrepaidChargeJob();
-                        chargeJob.setStatus( JobStatus.submitted );
-                        chargeJob.setReservationId( r );
-                        dao.insertJob( chargeJob );
-                    } );
+                    .forEach( this::enqueueIfNotRecent );
         }
         else {
             Set<String> reservationIds = cloudbedsService.getAllVCCBookingsThatCanBeCharged();
@@ -51,13 +46,20 @@ public class CreatePrepaidChargeJob extends AbstractJob {
                     .map( Reservation::getReservationId )
                     .forEach( reservationIds::add );
 
-            reservationIds.forEach( r -> {
-                LOGGER.info( "Creating a PrepaidChargeJob for booking " + r );
-                PrepaidChargeJob chargeJob = new PrepaidChargeJob();
-                chargeJob.setStatus( JobStatus.submitted );
-                chargeJob.setReservationId( r );
-                dao.insertJob( chargeJob );
-            } );
+            reservationIds.forEach( this::enqueueIfNotRecent );
         }
+    }
+
+    private void enqueueIfNotRecent( String reservationId ) {
+        if ( dao.hasPrepaidChargeJobForReservation( reservationId ) ) {
+            LOGGER.info( "Skipping PrepaidChargeJob for booking {} (pending or attempted within last {}h)",
+                    reservationId, WordPressDAO.CHANNEL_COLLECT_PREPAID_PAYMENT_COOLDOWN_HOURS );
+            return;
+        }
+        LOGGER.info( "Creating a PrepaidChargeJob for booking " + reservationId );
+        PrepaidChargeJob chargeJob = new PrepaidChargeJob();
+        chargeJob.setStatus( JobStatus.submitted );
+        chargeJob.setReservationId( reservationId );
+        dao.insertJob( chargeJob );
     }
 }

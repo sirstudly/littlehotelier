@@ -8,12 +8,15 @@ import java.time.LocalDateTime;
 import java.time.Month;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
@@ -25,6 +28,9 @@ import com.google.gson.JsonArray;
 import com.macbackpackers.services.EdinburghVisitorLevyCalculator;
 
 public class Reservation extends CloudbedsJsonResponse {
+
+    private static final Pattern VCC_CHARGE_AS_OF_PATTERN = Pattern.compile(
+            "You may charge it as of\\s+(\\d{4}-\\d{2}-\\d{2})", Pattern.CASE_INSENSITIVE );
 
     private String reservationId;
     private String status;
@@ -665,6 +671,51 @@ public class Reservation extends CloudbedsJsonResponse {
                 getSpecialRequests().contains( "You have received a virtual credit card for this reservation" ) ||
                 getSpecialRequests().contains( "THIS RESERVATION HAS BEEN PRE-PAID" ) ||
                 getSpecialRequests().contains( "The VCC shown is still not active" ));
+    }
+
+    /**
+     * Parses the Booking.com VCC “charge as of” date from special requests, e.g.
+     * {@code You may charge it as of 2026-12-12}.
+     *
+     * @return charge-as-of date, or null if absent / unparseable
+     */
+    public LocalDate getVirtualCardChargeAsOfDate() {
+        if ( StringUtils.isBlank( getSpecialRequests() ) ) {
+            return null;
+        }
+        Matcher m = VCC_CHARGE_AS_OF_PATTERN.matcher( getSpecialRequests() );
+        if ( false == m.find() ) {
+            return null;
+        }
+        try {
+            return LocalDate.parse( m.group( 1 ), DateTimeFormatter.ISO_LOCAL_DATE );
+        }
+        catch ( DateTimeParseException e ) {
+            return null;
+        }
+    }
+
+    /**
+     * True when this prepaid VCC may be charged on {@code onDate}.
+     * <ul>
+     * <li>If a charge-as-of date is present → chargeable when {@code onDate >= chargeAsOf}</li>
+     * <li>If missing charge-as-of and text says the VCC is still not active → not chargeable</li>
+     * <li>If prepaid with neither of the above → chargeable (older wording)</li>
+     * </ul>
+     */
+    public boolean isVirtualCardChargeableOn( LocalDate onDate ) {
+        if ( onDate == null || false == isPrepaid() ) {
+            return false;
+        }
+        LocalDate chargeAsOf = getVirtualCardChargeAsOfDate();
+        if ( chargeAsOf != null ) {
+            return false == onDate.isBefore( chargeAsOf );
+        }
+        if ( getSpecialRequests() != null
+                && getSpecialRequests().contains( "The VCC shown is still not active" ) ) {
+            return false;
+        }
+        return true;
     }
 
     /**

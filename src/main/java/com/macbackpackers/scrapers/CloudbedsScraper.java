@@ -31,6 +31,7 @@ import com.macbackpackers.exceptions.PaymentPendingException;
 import com.macbackpackers.exceptions.RecordPaymentFailedException;
 import com.macbackpackers.exceptions.UnrecoverableFault;
 import com.macbackpackers.scrapers.cloudbedsws.AirbnbPrepaidPaymentCriteria;
+import com.macbackpackers.scrapers.cloudbedsws.BookingComPrepaidChargeCriteria;
 import com.macbackpackers.scrapers.cloudbedsws.EdinburghVisitorLevyBookingCriteria;
 import com.macbackpackers.scrapers.cloudbedsws.HostelworldPayNowPaymentCriteria;
 import com.macbackpackers.scrapers.cloudbedsws.NonRefundableBookingCriteria;
@@ -163,6 +164,15 @@ public class CloudbedsScraper {
             } );
 
     private static final LoadingCache<String, Set<String>> airbnbPrepaidSubSourceIdCache = CacheBuilder.newBuilder()
+            .expireAfterWrite( BOOKING_SUB_SOURCE_CACHE_HOURS, TimeUnit.HOURS )
+            .build( new CacheLoader<String, Set<String>>() {
+                @Override
+                public Set<String> load( String propertyId ) {
+                    throw new UnsupportedOperationException( "Not used." ); // logic defined in get(key, Callable)
+                }
+            } );
+
+    private static final LoadingCache<String, Set<String>> bookingComPrepaidSubSourceIdCache = CacheBuilder.newBuilder()
             .expireAfterWrite( BOOKING_SUB_SOURCE_CACHE_HOURS, TimeUnit.HOURS )
             .build( new CacheLoader<String, Set<String>>() {
                 @Override
@@ -1711,6 +1721,28 @@ public class CloudbedsScraper {
                             AirbnbPrepaidPaymentCriteria.ELIGIBLE_SOURCE_NAMES );
                     Set<String> ids = AirbnbPrepaidPaymentCriteria.parseSubSourceIds( lookup );
                     LOGGER.info( "Resolved Airbnb prepaid booking sub-source ids: {}", ids );
+                    return Collections.unmodifiableSet( ids );
+                }
+            } );
+        }
+        catch ( ExecutionException ex ) {
+            throw new IOException( ex );
+        }
+    }
+
+    /**
+     * Sub-source ids for Booking.com channel-collect (prepaid VCC) sources used on calendar
+     * WebSocket events.
+     */
+    public Set<String> lookupBookingComPrepaidSubSourceIds( WebClient webClient ) throws IOException {
+        try {
+            return bookingComPrepaidSubSourceIdCache.get( getPropertyId(), new Callable<Set<String>>() {
+                @Override
+                public Set<String> call() throws Exception {
+                    String lookup = lookupBookingSourceIds( webClient,
+                            BookingComPrepaidChargeCriteria.ELIGIBLE_SOURCE_NAMES );
+                    Set<String> ids = BookingComPrepaidChargeCriteria.parseSubSourceIds( lookup );
+                    LOGGER.info( "Resolved Booking.com prepaid booking sub-source ids: {}", ids );
                     return Collections.unmodifiableSet( ids );
                 }
             } );

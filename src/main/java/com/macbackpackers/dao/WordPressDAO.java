@@ -215,6 +215,31 @@ public interface WordPressDAO {
     boolean hasPendingCreateAirbnbPrepaidPaymentJob();
 
     /**
+     * Enqueue gate: pending {@code PrepaidChargeJob}, or any completed/failed attempt within
+     * {@link #CHANNEL_COLLECT_PREPAID_PAYMENT_COOLDOWN_HOURS}.
+     *
+     * @param reservationId Cloudbeds reservation id
+     */
+    boolean hasPrepaidChargeJobForReservation( String reservationId );
+
+    /**
+     * Recent {@code PrepaidChargeJob} for the reservation (same rules as
+     * {@link #hasRecentChargeNonRefundableJobForReservation}).
+     *
+     * @param reservationId Cloudbeds reservation id
+     * @param hoursBack cooldown window in hours
+     * @param excludeJobId job id to ignore, or null when checking before enqueue
+     */
+    boolean hasRecentPrepaidChargeJobForReservation( String reservationId, int hoursBack,
+            Integer excludeJobId );
+
+    /**
+     * True if a pending {@code CreatePrepaidChargeJob} exists (any params).
+     * Used to coalesce orphan NonAssigned-delete reconciles.
+     */
+    boolean hasPendingCreatePrepaidChargeJob();
+
+    /**
      * True when {@code hbo_airbnb_post_payment_field} is {@code gross_earnings}.
      * Auto {@code AirbnbPrepaidPaymentJob} posts {@code balanceDue − EVL} (≈gross); when the option
      * is {@code amount} (WordPress default), skip auto prepaid and wait for CSV import.

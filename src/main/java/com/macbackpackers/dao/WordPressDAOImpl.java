@@ -413,7 +413,7 @@ public class WordPressDAOImpl implements WordPressDAO {
     }
 
     /**
-     * Shared cooldown SQL for Hostelworld Pay Now / Airbnb prepaid (mirrors
+     * Shared cooldown SQL for Hostelworld Pay Now / Airbnb prepaid / BDC PrepaidChargeJob (mirrors
      * {@link #hasRecentChargeNonRefundableJobForReservation}).
      */
     private boolean hasRecentChannelCollectPrepaidPaymentJobForReservation( String classname,
@@ -461,6 +461,29 @@ public class WordPressDAOImpl implements WordPressDAO {
         Number count = (Number) em.createNativeQuery(
                 "SELECT COUNT(1) FROM wp_lh_jobs j "
                         + " WHERE j.classname = 'com.macbackpackers.jobs.CreateAirbnbPrepaidPaymentJob' "
+                        + "   AND j.status IN ('submitted', 'processing', 'retry')" )
+                .getSingleResult();
+        return count.longValue() > 0;
+    }
+
+    @Override
+    public boolean hasPrepaidChargeJobForReservation( String reservationId ) {
+        return hasRecentPrepaidChargeJobForReservation( reservationId,
+                CHANNEL_COLLECT_PREPAID_PAYMENT_COOLDOWN_HOURS, null );
+    }
+
+    @Override
+    public boolean hasRecentPrepaidChargeJobForReservation( String reservationId, int hoursBack,
+            Integer excludeJobId ) {
+        return hasRecentChannelCollectPrepaidPaymentJobForReservation(
+                "com.macbackpackers.jobs.PrepaidChargeJob", reservationId, hoursBack, excludeJobId );
+    }
+
+    @Override
+    public boolean hasPendingCreatePrepaidChargeJob() {
+        Number count = (Number) em.createNativeQuery(
+                "SELECT COUNT(1) FROM wp_lh_jobs j "
+                        + " WHERE j.classname = 'com.macbackpackers.jobs.CreatePrepaidChargeJob' "
                         + "   AND j.status IN ('submitted', 'processing', 'retry')" )
                 .getSingleResult();
         return count.longValue() > 0;
