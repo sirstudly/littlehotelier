@@ -20,7 +20,7 @@ import {
   transcriptEntryFromPayload,
   type TranscriptEntry,
 } from "./transcript.js";
-import { isDirectChat, shouldHandle } from "./triggers.js";
+import { isDirectChat, mentionsOtherPeople, shouldHandle, type TriggerReason } from "./triggers.js";
 import { resolveRequester, type Requester } from "./users.js";
 import { tryHandleBdc2fa } from "./bdc2fa.js";
 import { WahaClient } from "./waha/client.js";
@@ -114,6 +114,51 @@ async function ensureHistory(chatKey: string, chatIds: string[]): Promise<void> 
 /** Agent silence contract: exact NO_REPLY (trim + case-insensitive) means skip send. */
 export function isNoReply(answer: string): boolean {
   return /^NO_REPLY$/i.test(answer.trim());
+}
+
+/**
+ * Per-turn addressing rules. The persona system prompt is sent only on the first
+ * turn of a chat, so group follow-up silence has to be restated here every time.
+ */
+export function addressingPromptLines(opts: {
+  isGroup: boolean;
+  reason: TriggerReason;
+  replyToBot: boolean;
+  replyToOther: boolean;
+  mentionsOtherPeople: boolean;
+}): string[] {
+  if (opts.reason === "mention") {
+    return [
+      "Addressed=yes (someone @-tagged you in this message; you must reply to it, not NO_REPLY)",
+    ];
+  }
+  if (!opts.isGroup || opts.reason !== "followup") return [];
+
+  const lines = [
+    "Addressed=unknown (group follow-up; you were not tagged in this message)",
+    "GroupReplyBar=nearly-certain (>95%) that this latest message is addressed to you indirectly",
+    "If you are not nearly certain, reply exactly NO_REPLY and nothing else.",
+    "A previous @-mention of you does not make later messages yours. Same sender, related topic, or you having useful information is not enough.",
+    "Reply only when the latest message clearly continues YOUR thread: answering a question you asked, asking you a follow-up about your last answer, or quoting/replying to your message.",
+    "If they appear to be talking to another person or to the group, NO_REPLY. Do not translate, summarise, or acknowledge other people's messages.",
+    "Thanks / ok / emoji / banter with no new request aimed at you: NO_REPLY.",
+  ];
+  if (opts.replyToBot) {
+    lines.push(
+      "ReplyToBot=yes (WhatsApp-reply to your message; strong signal, still NO_REPLY if the text is clearly for someone else)",
+    );
+  }
+  if (opts.replyToOther) {
+    lines.push(
+      "ReplyToOther=yes (this message WhatsApp-replies to another participant, not you). Default NO_REPLY unless nearly certain they still mean you.",
+    );
+  }
+  if (opts.mentionsOtherPeople) {
+    lines.push(
+      "MentionsOtherPeople=yes (this message @-tags someone else, not you). Default NO_REPLY unless nearly certain they also mean you.",
+    );
+  }
+  return lines;
 }
 
 function readJson(req: IncomingMessage): Promise<unknown> {
@@ -231,20 +276,27 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
   }
 
   if (processingChats.has(chatKey)) {
-    await waha.sendText(
-      chatId,
-      "Still working on the previous question in this chat — please wait a moment.",
-    );
+    // Group follow-ups may be NO_REPLY; don't post "still working" into the chat.
+    if (!(msg.isGroup && reason === "followup")) {
+      await waha.sendText(
+        chatId,
+        "Still working on the previous question in this chat — please wait a moment.",
+      );
+    }
     return;
   }
 
   processingChats.add(chatKey);
   let typingTimer: ReturnType<typeof setInterval> | undefined;
+  // Group follow-ups often stay silent; don't show "typing" until we actually reply.
+  const deferTyping = msg.isGroup && reason === "followup";
   try {
-    await waha.startTyping(chatId);
-    typingTimer = setInterval(() => {
-      void waha.startTyping(chatId);
-    }, 15_000);
+    if (!deferTyping) {
+      await waha.startTyping(chatId);
+      typingTimer = setInterval(() => {
+        void waha.startTyping(chatId);
+      }, 15_000);
+    }
 
     let images: { data: string; mimeType: string }[] | undefined;
     if (msg.media) {
@@ -274,6 +326,9 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
       images?.length
         ? `Attached image: ${images[0]!.mimeType} (screenshot from WhatsApp)`
         : null,
+      msg.replyToBody
+        ? `This message replies to: ${nameBotMentions(msg.replyToBody).slice(0, 240)}`
+        : null,
     ].filter(Boolean);
     const hostelContext = PERSONAS[persona].hostelContext;
     const propertyLines = hostelContext
@@ -283,9 +338,14 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
     const prompt = [
       `WhatsApp ${msg.isGroup ? "group" : "DM"} chatId=${chatId}`,
       `Trigger=${reason}`,
-      ...(reason === "mention"
-        ? ["Addressed=yes (someone @-tagged you in this message; you must reply to it, not NO_REPLY)"]
-        : []),
+      ...addressingPromptLines({
+        isGroup: msg.isGroup,
+        reason,
+        replyToBot: transcript.isReplyToBot(chatKey, msg.replyToId),
+        replyToOther:
+          Boolean(msg.replyToId) && !transcript.isReplyToBot(chatKey, msg.replyToId),
+        mentionsOtherPeople: mentionsOtherPeople(msg),
+      }),
       `From=${senderId}`,
       ...(msg.isGroup && digitsFromJid(senderId)
         ? [
@@ -344,6 +404,9 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
     if (isNoReply(answer)) {
       console.log(`silence NO_REPLY chat=${chatId} from=${senderId}`);
       return;
+    }
+    if (deferTyping) {
+      await waha.startTyping(chatId);
     }
     let lastId: string | undefined;
     let sentAny = false;

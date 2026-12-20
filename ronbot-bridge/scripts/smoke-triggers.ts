@@ -177,7 +177,47 @@ assert(
   "reply-to-bot from another member should trigger",
 );
 
-const { isNoReply } = await import("../src/server.js");
+const { addressingPromptLines, isNoReply } = await import("../src/server.js");
+const mentionLines = addressingPromptLines({
+  isGroup: true,
+  reason: "mention",
+  replyToBot: false,
+  replyToOther: false,
+  mentionsOtherPeople: false,
+});
+assert(
+  mentionLines.some((l) => l.startsWith("Addressed=yes")),
+  "tagged group message stays Addressed=yes",
+);
+const followupLines = addressingPromptLines({
+  isGroup: true,
+  reason: "followup",
+  replyToBot: false,
+  replyToOther: true,
+  mentionsOtherPeople: true,
+});
+assert(
+  followupLines.some((l) => l.includes(">95%")),
+  "group follow-up prompt requires >95% certainty",
+);
+assert(
+  followupLines.some((l) => l.startsWith("ReplyToOther=yes")),
+  "group follow-up prompt flags reply-to another person",
+);
+assert(
+  followupLines.some((l) => l.startsWith("MentionsOtherPeople=yes")),
+  "group follow-up prompt flags tags of other people",
+);
+assert(
+  addressingPromptLines({
+    isGroup: false,
+    reason: "dm",
+    replyToBot: false,
+    replyToOther: false,
+    mentionsOtherPeople: false,
+  }).length === 0,
+  "DM prompt does not use the group follow-up bar",
+);
 assert(isNoReply("NO_REPLY"), "NO_REPLY sentinel recognized");
 assert(isNoReply("  no_reply  "), "NO_REPLY is case-insensitive and trimmed");
 assert(!isNoReply("NO_REPLY thanks"), "NO_REPLY must be exact");
@@ -639,6 +679,14 @@ const { transcriptEntryFromPayload } = await import("../src/transcript.js");
     "events prompt does not reference hostel tooling",
   );
   assert(PERSONAS.events.systemPrompt.includes("NO_REPLY"), "events prompt keeps silence contract");
+  assert(
+    PERSONAS.events.systemPrompt.includes(">95%"),
+    "events prompt requires near-certainty on group follow-ups",
+  );
+  assert(
+    PERSONAS.ops.systemPrompt.includes(">95%"),
+    "ops prompt requires near-certainty on group follow-ups",
+  );
   assert(
     PERSONAS.events.systemPrompt.includes("send_image") &&
       PERSONAS.events.systemPrompt.includes("generateImage"),

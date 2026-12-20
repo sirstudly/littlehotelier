@@ -66,6 +66,20 @@ export function mentionsRonbot(msg: Pick<NormalizedInbound, "body" | "mentionedI
   return /(?:^|[\s@~])ronbot(?:\b|$)/i.test(body);
 }
 
+/** True when the message @-tags someone other than the bot. */
+export function mentionsOtherPeople(
+  msg: Pick<NormalizedInbound, "body" | "mentionedIds">,
+): boolean {
+  for (const id of msg.mentionedIds ?? []) {
+    if (!isBotId(id)) return true;
+  }
+  for (const m of (msg.body ?? "").matchAll(/@(\d{5,})/g)) {
+    const digits = m[1]!;
+    if (!isBotId(digits) && !getBotUserParts().has(digits)) return true;
+  }
+  return false;
+}
+
 function isFollowUp(
   chatId: string,
   msg: NormalizedInbound,

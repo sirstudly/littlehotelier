@@ -6,7 +6,7 @@ WhatsApp staff bridge: **WAHA** (unofficial WhatsApp Web HTTP API) → this serv
 
 | Channel | Who | When we reply |
 |---------|-----|----------------|
-| Allowlisted groups (`@g.us`) | Everyone in the group (full context) | WhatsApp @-mention / text `ronbot` / `@~ronbot`; **or** WhatsApp reply-to a bot message; **or** same human continuing within ~15 minutes of our last reply (short / question / image). Agent may return `NO_REPLY` to stay silent when there is nothing useful to add. |
+| Allowlisted groups (`@g.us`) | Everyone in the group (full context) | WhatsApp @-mention / text `ronbot` / `@~ronbot` (always answered); **or** WhatsApp reply-to a bot message; **or** same human continuing within `RONBOT_FOLLOWUP_MINUTES` of our last reply (short / question / image). Untagged group follow-ups are answered only when the agent is nearly certain (>95%) the latest message is addressed to ronbot indirectly; otherwise it returns `NO_REPLY`. |
 | Private DMs (`@c.us` / `@lid`) | Sender must be a **member of an allowlisted group** | Always triggered (treated as directed at us); may still stay silent via `NO_REPLY` |
 
 Images (JPEG/PNG/WebP/GIF screenshots) are downloaded from WAHA and passed to the Cursor agent. In groups, attach a caption that mentions ronbot, send the image as a same-sender follow-up, or reply-to a bot message; in DMs an image alone is enough.
@@ -50,6 +50,8 @@ RONBOT_WHATSAPP_GROUPS=120363...@g.us:hsh,120363...@g.us:lsh,120363...@g.us
 # Or edit config/groups.json (strings or { "id", "property?" } objects)
 
 RONBOT_MENTION=@ronbot
+# Same-sender group follow-ups after our last reply. Untagged follow-ups still
+# need near-certainty (>95%) that the message is addressed to ronbot.
 RONBOT_FOLLOWUP_MINUTES=15
 
 # Working directory for the `events` persona (must not contain secrets or the repo)
