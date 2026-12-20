@@ -58,6 +58,7 @@ Cloudbeds mutations are never done from MCP. DB writes are limited to allowliste
 | `RunQuarterlyEvl6PlusNightsReportJob` | `email` (or alias accounts/hannah/jay/ron) |
 | `RunChannelProductionReportJob` | `year_month` (YYYY-MM), `to_emails` (comma-delimited; each entry may be an alias) |
 | `SendStayContactDigestEmailJob` | `to_emails`, `stay_date` (YYYY-MM-DD). Optional: `cc_emails`, `booked_within_hours`, `stop_after_date`, `columns` (default `reservation_id,email`), `subject`, `include_cancellations` (default true). Emails guests in-house on `stay_date` booked in the last `booked_within_hours`, plus a cancelled block (last 24h) when there are any. Digest columns are checked by `src/jobs/stayContactDigest.ts` |
+| `SendTemplatedEmailJob` | `reservation_id`, `email_template`. Optional: `archive_note_yn` (`Y`/`N`), `replacement_map` (JSON). Sends the named template to the guest on the reservation |
 
 ### `lock_bed` / `unlock_bed`
 
