@@ -136,7 +136,7 @@ public final class EdinburghVisitorLevyCalculator {
 
         /**
          * Cloudbeds net rates minus the original Hostelworld net anchor.
-         * Positive = hotel-side extension; negative = shortened stay (commission retained).
+         * Positive = hotel-side extension; negative = shortened stay (commission reduced pro rata).
          */
         public BigDecimal getHostelworldRateDelta() {
             return hostelworldRateDelta;
@@ -220,9 +220,17 @@ public final class EdinburghVisitorLevyCalculator {
                 hostelworldUsesListedPrice = true;
                 BigDecimal hwNetAnchor = resolveHostelworldNetAnchor( reservation, allNightsTotal );
                 rateDelta = allNightsTotal.subtract( hwNetAnchor );
-                levyBase = priceListed.add( rateDelta )
-                        .multiply( eligibleTotal )
-                        .divide( allNightsTotal, 10, RoundingMode.HALF_UP );
+                if ( rateDelta.signum() < 0 ) {
+                    // shortened stay: commission reduces in the same proportion as the net rates
+                    levyBase = priceListed.multiply( eligibleTotal )
+                            .divide( hwNetAnchor, 10, RoundingMode.HALF_UP );
+                }
+                else {
+                    // extension: no commission on the added nights
+                    levyBase = priceListed.add( rateDelta )
+                            .multiply( eligibleTotal )
+                            .divide( allNightsTotal, 10, RoundingMode.HALF_UP );
+                }
             }
             expectedLevy = levyBase.multiply( LEVY_RATE ).setScale( 2, RoundingMode.HALF_UP );
             LevyCalculation calculation = new LevyCalculation( expectedLevy.setScale( 2, RoundingMode.HALF_UP ),
@@ -323,8 +331,8 @@ public final class EdinburghVisitorLevyCalculator {
 
     /**
      * Original Hostelworld net room revenue in Cloudbeds (ex-commission). The delta between
-     * current rates and this anchor is added to the listed price (positive for extensions,
-     * negative for shortenings where commission is retained).
+     * current rates and this anchor is added to the listed price for extensions. For shortenings
+     * the listed price is scaled by current rates over this anchor.
      */
     static BigDecimal resolveHostelworldNetAnchor( Reservation reservation, BigDecimal allNightsTotal ) {
         if ( reservation.getChannelBalance() != null ) {
@@ -388,7 +396,8 @@ public final class EdinburghVisitorLevyCalculator {
                 note.append( " (HWL price listed + extension " ).append( rateDelta ).append( ")" );
             }
             else if ( rateDelta != null && rateDelta.compareTo( BigDecimal.ZERO ) < 0 ) {
-                note.append( " (HWL price listed + shortening " ).append( rateDelta.abs() ).append( ")" );
+                note.append( " (HWL price listed, reduced pro rata for net shortening " )
+                        .append( rateDelta.abs() ).append( ")" );
             }
             else {
                 note.append( " (HWL price listed)" );

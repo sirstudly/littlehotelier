@@ -202,7 +202,7 @@ Per-person rate sum = £149.43; × 2 guests = £298.86.
 
 ### Hostelworld (exclusive tax)
 
-Cloudbeds `detailed_rates` are **net** (post-commission). Use **channel listed price** plus the delta between current occupied-room CB rates (Splits and paid beds excluded) and the original HW net (extensions and shortenings; commission is not refunded on shorten). Parking unused nights on a placeholder with the original rate kept is treated as a shortening:
+Cloudbeds `detailed_rates` are **net** (post-commission). Use **channel listed price**, adjusted by how the current occupied-room CB rates (Splits and paid beds excluded) differ from the original HW net. Extensions add the difference. Shortenings (fewer nights or guests) scale the listed price down, so commission is reduced in the same proportion. Parking unused nights on a placeholder with the original rate kept is treated as a shortening:
 
 ```
 priceListed = channel_price_listed
@@ -211,7 +211,8 @@ hwNetAnchor = channel_balance
            OR priceListed − channel_commission
            OR allNetRates          # occupied rooms only; no delta detectable
 rateDelta = allNetRates − hwNetAnchor
-levyBase = (priceListed + rateDelta) × (eligibleNetRates / allNetRates)
+levyBase = priceListed × (eligibleNetRates / hwNetAnchor)                  # rateDelta < 0 (shortened)
+levyBase = (priceListed + rateDelta) × (eligibleNetRates / allNetRates)    # otherwise
 expectedLevy = round(levyBase × 5%, 2)
 ```
 
@@ -225,7 +226,7 @@ expectedLevy = round(levyBase × 5%, 2)
 → rateDelta = £21.00 → levyBase = £81.76 → **£4.09**
 
 **Example:** Shortened in Cloudbeds — listed £60.76, `channel_balance` £49.82, one night £24.91 left  
-→ rateDelta = −£24.91 → levyBase = £35.85 → **£1.79**
+→ rateDelta = −£24.91 → levyBase = £60.76 × 24.91 / 49.82 = £30.38 → **£1.52**
 
 ---
 
@@ -445,7 +446,7 @@ Use Cloudbeds **Invoice Footer** (Settings → Finance → Invoices) for static 
 |---|---|
 | **Booking.com** | 5% attributed in rate from 1 Oct 2025; **cannot cap at 5 nights** — provider must refund excess; rates must include levy |
 | **Agoda / Priceline** | EVL baked into fixed OTA total (inclusive tax); hotel and channel collect — same calculation as BDC |
-| **Hostelworld** | Listed price in `channel_price_listed` / balance+commission; rate delta vs `channel_balance` for hotel-side extensions (+) or shortenings (−; commission retained) |
+| **Hostelworld** | Listed price in `channel_price_listed` / balance+commission; rate delta vs `channel_balance` for hotel-side extensions (+) or shortenings (−; commission reduced pro rata) |
 | **Airbnb** | No auto-tool yet; build into calendar pricing |
 | **Direct** | Exclusive EVL tax on source |
 
@@ -470,7 +471,7 @@ BDC partner hub: [Edinburgh Visitor Levy](https://partner.booking.com/en-gb/help
 | HWL partial eligibility | £5.88 |
 | HWL Cloudbeds extension (listed £60.76 + surplus £21) | £4.09 |
 | HWL extension + partial eligibility | £4.17 |
-| HWL Cloudbeds shortening (listed £60.76 − £24.91) | £1.79 |
+| HWL Cloudbeds shortening (listed £60.76 × 24.91 / 49.82) | £1.52 |
 | Straddling 24 Jul (2 of 4 nights) | £10.00 |
 | 7 nights capped at 5 | £15.00 |
 | Exempt / canceled | £0 |
@@ -498,7 +499,7 @@ Run: `mvn test -Dtest=EdinburghVisitorLevyBookingCriteriaTest`
 ## Known limitations & future work
 
 1. **Inclusive-tax OTA adjustments are log-only** (BDC, Agoda, Agoda / Priceline) — fixed channel total requires coordinated EVL/VAT/room-rate changes.
-2. **HWL** uses aggregate 5% on `(listed + rateDelta)` prorated by eligible/all rates, not per-night inclusive-OTA rounding. Positive delta = extension; negative = shortening with commission retained.
+2. **HWL** uses an aggregate 5% on the adjusted listed price, not per-night inclusive-OTA rounding. Positive delta = extension (`listed + rateDelta`, prorated by eligible/all rates); negative = shortening (`listed × eligible rates / original net`).
 3. **Inclusive OTA guest count** relies on `detailed_rates.adults/kids` or reservation guest count — verify when Cloudbeds sends `adults:0`.
 4. **Inclusive OTA VAT-on-levy** is inside the 6% EVL line; room VAT is a separate folio line. Council remittance = EVL ÷ 1.2.
 5. **5-night cap** on inclusive OTAs: channel may attribute levy for whole stay; manual refund + our job logs discrepancy.

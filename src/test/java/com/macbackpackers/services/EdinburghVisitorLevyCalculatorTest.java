@@ -253,7 +253,7 @@ public class EdinburghVisitorLevyCalculatorTest {
     }
 
     @Test
-    public void testHostelworldShorteningReducesLevyBaseKeepingCommission() {
+    public void testHostelworldShorteningReducesCommissionProRata() {
         // Original HWL 60.76 / 2 nights (balance 49.82); shortened to 1 night in Cloudbeds
         Reservation reservation = reservationWithRates(
                 "Hostelworld", "2026-07-28", "2026-07-29", "2026-07-24",
@@ -266,11 +266,11 @@ public class EdinburghVisitorLevyCalculatorTest {
                 reservation, gson, STAY_DATE_FROM );
 
         assertThat( calculation.getHostelworldRateDelta(), comparesEqualTo( new BigDecimal( "-24.91" ) ) );
-        assertThat( calculation.getLevyBase(), comparesEqualTo( new BigDecimal( "35.85" ) ) );
-        assertThat( calculation.getExpectedLevy(), comparesEqualTo( new BigDecimal( "1.79" ) ) );
+        assertThat( calculation.getLevyBase(), comparesEqualTo( new BigDecimal( "30.38" ) ) );
+        assertThat( calculation.getExpectedLevy(), comparesEqualTo( new BigDecimal( "1.52" ) ) );
         assertThat( EdinburghVisitorLevyCalculator.buildAdjustmentNote( calculation ),
-                is( "Visitor levy only applies to the first 5 nights. Charge for the first 1 nights is 35.85 "
-                        + "(HWL price listed + shortening 24.91) @ 5% = 1.79. -RONBOT" ) );
+                is( "Visitor levy only applies to the first 5 nights. Charge for the first 1 nights is 30.38 "
+                        + "(HWL price listed, reduced pro rata for net shortening 24.91) @ 5% = 1.52. -RONBOT" ) );
     }
 
     @Test
@@ -608,11 +608,11 @@ public class EdinburghVisitorLevyCalculatorTest {
                 reservation, gson, STAY_DATE_FROM );
 
         assertThat( calculation.getHostelworldRateDelta(), comparesEqualTo( new BigDecimal( "-24.91" ) ) );
-        assertThat( calculation.getLevyBase(), comparesEqualTo( new BigDecimal( "35.85" ) ) );
-        assertThat( calculation.getExpectedLevy(), comparesEqualTo( new BigDecimal( "1.79" ) ) );
+        assertThat( calculation.getLevyBase(), comparesEqualTo( new BigDecimal( "30.38" ) ) );
+        assertThat( calculation.getExpectedLevy(), comparesEqualTo( new BigDecimal( "1.52" ) ) );
         assertThat( EdinburghVisitorLevyCalculator.buildAdjustmentNote( calculation ),
-                is( "Visitor levy only applies to the first 5 nights. Charge for the first 1 nights is 35.85 "
-                        + "(HWL price listed + shortening 24.91) @ 5% = 1.79. "
+                is( "Visitor levy only applies to the first 5 nights. Charge for the first 1 nights is 30.38 "
+                        + "(HWL price listed, reduced pro rata for net shortening 24.91) @ 5% = 1.52. "
                         + "Splits / paid bed nights are excluded. -RONBOT" ) );
     }
 

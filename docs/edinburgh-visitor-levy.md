@@ -97,10 +97,11 @@ Bookings with exclusive EVL intentionally **exclude EVL** when autocharging — 
 
 ### Stay length changes in Cloudbeds
 
-When staff extend or shorten a Hostelworld stay in Cloudbeds, `channel_price_listed` / `channel_balance` stay on the **original** HW amounts. #ronbot applies a single rate delta from occupied guest rooms only (Splits and paid beds excluded). Parking unused nights on those placeholders with the original rate kept is treated as a shortening:
+When staff extend or shorten a Hostelworld stay in Cloudbeds, `channel_price_listed` / `channel_balance` stay on the **original** HW amounts. #ronbot compares the current rates with the original net, using occupied guest rooms only (Splits and paid beds excluded). Parking unused nights on those placeholders with the original rate kept is treated as a shortening:
 
 `rateDelta = Cloudbeds occupied-room rates total − channel_balance`  
-`levy base = (listed + rateDelta) × (eligible rates / all rates)`
+Extended stay: `levy base = (listed + rateDelta) × (eligible rates / all rates)`  
+Shortened stay: `levy base = listed × (eligible rates / channel_balance)`
 
 **Extension** (extra hotel-side nights, no HW commission on them):
 
@@ -113,15 +114,15 @@ When staff extend or shorten a Hostelworld stay in Cloudbeds, `channel_price_lis
 | Levy base | £60.76 + £21.00 = **£81.76** |
 | **Correct EVL** | 5% × £81.76 = **£4.09** |
 
-**Shortening** (nights removed; HW commission is **not** refunded):
+**Shortening** (nights or guests removed; commission is reduced in the same proportion, so no levy is charged on the removed part):
 
 | Item | Amount |
 |---|---:|
 | Original listed price | £60.76 |
 | Remaining Cloudbeds net rate | £24.91 |
 | rateDelta | −£24.91 |
-| Levy base | £60.76 − £24.91 = **£35.85** (= remaining net + full original commission) |
-| **Correct EVL** | 5% × £35.85 = **£1.79** |
+| Levy base | £60.76 × (£24.91 ÷ £49.82) = **£30.38** |
+| **Correct EVL** | 5% × £30.38 = **£1.52** |
 
 Without the rate delta, the job would force EVL to `5% × listed` only — clawing back extension EVL, or leaving shortened stays overcharged.
 
@@ -182,7 +183,7 @@ Agoda / Priceline use the same **inclusive** tax and calculation as Booking.com.
 
 For all booking sources above, the processor:
 
-1. **Corrects Hostelworld levies** when Cloudbeds under-calculates due to commission, and applies a rate delta for hotel-side extensions or shortenings vs `channel_balance` (see [Hostelworld bookings](#hostelworld-bookings)).
+1. **Corrects Hostelworld levies** when Cloudbeds under-calculates due to commission, and adjusts for hotel-side extensions or shortenings vs `channel_balance` (see [Hostelworld bookings](#hostelworld-bookings)).
 2. **Reduces EVL** when a stay exceeds **five eligible nights** (Cloudbeds does not reliably enforce the night cap). Placeholder Splits / paid-bed nights are not eligible nights.
 3. **Logs Booking.com and Agoda / Priceline discrepancies** without writing folio changes, because the channel total is fixed and coordinated EVL/VAT/room-rate adjustments would be required.
 4. On **OTA stays over five nights**, may log that Cloudbeds / the channel over-attributed levy — manual guest refund may still be needed (Booking.com documents this; Agoda has no equivalent EVL-specific guidance).
