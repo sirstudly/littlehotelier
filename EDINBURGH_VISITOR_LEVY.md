@@ -142,12 +142,13 @@ The calculator (`EdinburghVisitorLevyCalculator.calculate`) branches on source. 
 ### Eligible nights (all sources)
 
 1. Night date **≥ stayDateFrom** and **< checkoutDate**
-2. Sort chronologically
-3. Cap at **first 5** nights
+2. Skip Cloudbeds placeholder rooms: `Splits` and any room type whose name contains `PAID BED` (`PAID BED`, `PAID BEDS`, `PAID BED - NOT FOR SALE`, …). Match `booking_rooms[].room_type_name`, not local `wp_lh_rooms` codes. Leftover non-zero rates on those rooms are ignored. A date that exists only on a placeholder does not consume a levy night.
+3. Sort chronologically
+4. Cap at **first 5** nights
 
 ### Direct / walk-in / other (exclusive tax)
 
-- Uses `getRatesByDate()` — nightly room totals from `booking_rooms[].detailed_rates`
+- Uses `getLevyRatesByDate()` — nightly room totals from occupied `booking_rooms[].detailed_rates`, excluding Splits and paid beds
 - **Guest levy** = **5% of gross** (VAT-inclusive accommodation), **rounded per night**, then summed
 - Equivalent to council + VAT-on-levy for exclusive posting
 
@@ -158,7 +159,7 @@ The calculator (`EdinburghVisitorLevyCalculator.calculate`) branches on source. 
 
 Applies when `reservation.isInclusiveTaxBooking()` — source name starts with `Booking.com` or `Agoda` (covers Agoda and Agoda / Priceline, hotel and channel collect).
 
-`detailed_rates` are **per person per night**, all-in (net + EVL + room VAT).
+`detailed_rates` are **per person per night**, all-in (net + EVL + room VAT). Splits and paid-bed booking rooms are skipped before person-nights are summed.
 
 For each eligible person-night:
 
@@ -201,14 +202,14 @@ Per-person rate sum = £149.43; × 2 guests = £298.86.
 
 ### Hostelworld (exclusive tax)
 
-Cloudbeds `detailed_rates` are **net** (post-commission). Use **channel listed price** plus the delta between current CB rates and the original HW net (extensions and shortenings; commission is not refunded on shorten):
+Cloudbeds `detailed_rates` are **net** (post-commission). Use **channel listed price** plus the delta between current occupied-room CB rates (Splits and paid beds excluded) and the original HW net (extensions and shortenings; commission is not refunded on shorten). Parking unused nights on a placeholder with the original rate kept is treated as a shortening:
 
 ```
 priceListed = channel_price_listed
            OR channel_balance + channel_commission
 hwNetAnchor = channel_balance
            OR priceListed − channel_commission
-           OR allNetRates          # no delta detectable
+           OR allNetRates          # occupied rooms only; no delta detectable
 rateDelta = allNetRates − hwNetAnchor
 levyBase = (priceListed + rateDelta) × (eligibleNetRates / allNetRates)
 expectedLevy = round(levyBase × 5%, 2)

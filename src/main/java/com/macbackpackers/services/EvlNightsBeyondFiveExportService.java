@@ -321,7 +321,7 @@ public class EvlNightsBeyondFiveExportService {
 
     private void populateFromReservation( ExportRow exportRow, Reservation reservation,
             LocalDate stayDateFrom ) {
-        Map<LocalDate, BigDecimal> ratesByDate = reservation.getRatesByDate( gson );
+        Map<LocalDate, BigDecimal> ratesByDate = reservation.getLevyRatesByDate( gson );
         List<LevyNight> allEligible = allEligibleNights(
                 ratesByDate, reservation.getCheckoutDateAsLocalDate(), stayDateFrom );
 

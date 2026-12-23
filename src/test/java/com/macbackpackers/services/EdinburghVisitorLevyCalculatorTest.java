@@ -504,6 +504,145 @@ public class EdinburghVisitorLevyCalculatorTest {
                 LocalDate.of( 2026, 7, 25 ), STAY_DATE_FROM ), is( true ) );
     }
 
+    @Test
+    public void testPlaceholderRoomTypeNamesAreExcludedFromLevy() {
+        assertThat( bookingRoomNamed( "PAID BED" ).isExcludedFromVisitorLevy(), is( true ) );
+        assertThat( bookingRoomNamed( "PAID BEDS" ).isExcludedFromVisitorLevy(), is( true ) );
+        assertThat( bookingRoomNamed( "PAID BED - NOT FOR SALE" ).isExcludedFromVisitorLevy(), is( true ) );
+        assertThat( bookingRoomNamed( "paid bed" ).isExcludedFromVisitorLevy(), is( true ) );
+        assertThat( bookingRoomNamed( "Splits" ).isExcludedFromVisitorLevy(), is( true ) );
+        assertThat( bookingRoomNamed( " splits " ).isExcludedFromVisitorLevy(), is( true ) );
+        assertThat( bookingRoomNamed( "Split inventory twin" ).isExcludedFromVisitorLevy(), is( false ) );
+        assertThat( bookingRoomNamed( "10 Bed Mixed Dormitory" ).isExcludedFromVisitorLevy(), is( false ) );
+        assertThat( bookingRoomNamed( null ).isExcludedFromVisitorLevy(), is( false ) );
+    }
+
+    @Test
+    public void testDirectStayIgnoresLeftoverPaidBedRate() {
+        Reservation reservation = reservationWithOccupiedAndPlaceholder(
+                "Walk-In", "2026-10-01", "2026-10-03",
+                "10 Bed Mixed Dormitory",
+                rateLine( "2026-10-01", "55.00" ),
+                "PAID BED",
+                rateLine( "2026-10-02", "55.00" ) );
+
+        LevyCalculation calculation = EdinburghVisitorLevyCalculator.calculate(
+                reservation, gson, STAY_DATE_FROM );
+
+        assertThat( calculation.getEligibleNights().size(), is( 1 ) );
+        assertThat( calculation.getLevyBase(), comparesEqualTo( new BigDecimal( "55.00" ) ) );
+        assertThat( calculation.getExpectedLevy(), comparesEqualTo( new BigDecimal( "2.75" ) ) );
+        assertThat( reservation.getRatesByDate( gson ).get( LocalDate.of( 2026, 10, 2 ) ),
+                comparesEqualTo( new BigDecimal( "55.00" ) ) );
+    }
+
+    @Test
+    public void testSplitsGapNightDoesNotConsumeFiveNightCap() {
+        Reservation reservation = reservationWithRates(
+                "Walk-In", "2026-10-01", "2026-10-08", "2025-11-01",
+                rateLine( "2026-10-01", "60.00" ),
+                rateLine( "2026-10-02", "60.00" ),
+                rateLine( "2026-10-03", "60.00" ),
+                rateLine( "2026-10-04", "60.00" ),
+                rateLine( "2026-10-05", "60.00" ),
+                rateLine( "2026-10-06", "60.00" ),
+                rateLine( "2026-10-07", "60.00" ) );
+        reservation.getBookingRooms().get( 0 ).setRoomTypeName( "10 Bed Mixed Dormitory" );
+
+        BookingRoom splits = copyBookingRoom( reservation.getBookingRooms().get( 0 ), "splits" );
+        splits.setRoomTypeName( "Splits" );
+        splits.setDetailedRates( "[" + rateLine( "2026-10-02", "60.00" ) + "]" );
+        reservation.getBookingRooms().get( 0 ).setDetailedRates( "[" + String.join( ",",
+                rateLine( "2026-10-01", "60.00" ),
+                rateLine( "2026-10-03", "60.00" ),
+                rateLine( "2026-10-04", "60.00" ),
+                rateLine( "2026-10-05", "60.00" ),
+                rateLine( "2026-10-06", "60.00" ),
+                rateLine( "2026-10-07", "60.00" ) ) + "]" );
+        reservation.setBookingRooms( Arrays.asList( reservation.getBookingRooms().get( 0 ), splits ) );
+
+        LevyCalculation calculation = EdinburghVisitorLevyCalculator.calculate(
+                reservation, gson, STAY_DATE_FROM );
+
+        assertThat( calculation.getEligibleNights().stream().map( LevyNight::getDate ).collect( Collectors.toList() ),
+                is( Arrays.asList(
+                        LocalDate.of( 2026, 10, 1 ),
+                        LocalDate.of( 2026, 10, 3 ),
+                        LocalDate.of( 2026, 10, 4 ),
+                        LocalDate.of( 2026, 10, 5 ),
+                        LocalDate.of( 2026, 10, 6 ) ) ) );
+        assertThat( calculation.getExpectedLevy(), comparesEqualTo( new BigDecimal( "15.00" ) ) );
+    }
+
+    @Test
+    public void testStayParkedEntirelyOnPlaceholdersHasZeroLevy() {
+        Reservation reservation = reservationWithRates(
+                "Walk-In", "2026-10-01", "2026-10-03", "2025-11-01",
+                rateLine( "2026-10-01", "50.00" ),
+                rateLine( "2026-10-02", "50.00" ) );
+        reservation.getBookingRooms().get( 0 ).setRoomTypeName( "PAID BED" );
+
+        LevyCalculation calculation = EdinburghVisitorLevyCalculator.calculate(
+                reservation, gson, STAY_DATE_FROM );
+
+        assertThat( calculation.getEligibleNights().size(), is( 0 ) );
+        assertThat( calculation.getExpectedLevy(), comparesEqualTo( BigDecimal.ZERO.setScale( 2 ) ) );
+    }
+
+    @Test
+    public void testHostelworldShorteningWhenUnusedNightsParkedOnPaidBeds() {
+        Reservation reservation = reservationWithOccupiedAndPlaceholder(
+                "Hostelworld", "2026-07-28", "2026-07-30",
+                "10 Bed Mixed Dormitory",
+                rateLine( "2026-07-28", "24.91" ),
+                "PAID BEDS",
+                rateLine( "2026-07-29", "24.91" ) );
+        reservation.setChannelPriceListed( new BigDecimal( "60.76" ) );
+        reservation.setChannelBalance( new BigDecimal( "49.82" ) );
+        reservation.setChannelCommission( new BigDecimal( "10.94" ) );
+
+        LevyCalculation calculation = EdinburghVisitorLevyCalculator.calculate(
+                reservation, gson, STAY_DATE_FROM );
+
+        assertThat( calculation.getHostelworldRateDelta(), comparesEqualTo( new BigDecimal( "-24.91" ) ) );
+        assertThat( calculation.getLevyBase(), comparesEqualTo( new BigDecimal( "35.85" ) ) );
+        assertThat( calculation.getExpectedLevy(), comparesEqualTo( new BigDecimal( "1.79" ) ) );
+    }
+
+    @Test
+    public void testBookingDotComIgnoresPaidBedNotForSalePersonNight() {
+        Reservation reservation = reservationWithOccupiedAndPlaceholder(
+                "Booking.com", "2026-10-01", "2026-10-02",
+                "10 Bed Mixed Dormitory",
+                rateLine( "2026-10-01", "165.00" ),
+                "PAID BED - NOT FOR SALE",
+                rateLine( "2026-10-01", "165.00" ) );
+
+        LevyCalculation calculation = EdinburghVisitorLevyCalculator.calculate(
+                reservation, gson, STAY_DATE_FROM );
+
+        assertThat( calculation.getExpectedLevy(), comparesEqualTo( new BigDecimal( "7.86" ) ) );
+        assertThat( EdinburghVisitorLevyCalculator.calculateExpectedBdcRoomVat(
+                        reservation, gson, STAY_DATE_FROM ),
+                comparesEqualTo( new BigDecimal( "26.19" ) ) );
+    }
+
+    @Test
+    public void testSameNightPaidBedRateIsNotAddedToOccupiedRoom() {
+        Reservation reservation = reservationWithOccupiedAndPlaceholder(
+                "Walk-In", "2026-10-01", "2026-10-02",
+                "10 Bed Mixed Dormitory",
+                rateLine( "2026-10-01", "55.00" ),
+                "PAID BED",
+                rateLine( "2026-10-01", "55.00" ) );
+
+        LevyCalculation calculation = EdinburghVisitorLevyCalculator.calculate(
+                reservation, gson, STAY_DATE_FROM );
+
+        assertThat( calculation.getLevyBase(), comparesEqualTo( new BigDecimal( "55.00" ) ) );
+        assertThat( calculation.getExpectedLevy(), comparesEqualTo( new BigDecimal( "2.75" ) ) );
+    }
+
     private Reservation reservationWithRates( String sourceName, String checkin, String checkout,
             String bookingDate, String... detailedRates ) {
         Reservation reservation = gson.fromJson( gson.toJson( baseReservation ), Reservation.class );
@@ -532,5 +671,24 @@ public class EdinburghVisitorLevyCalculatorTest {
         BookingRoom room = gson.fromJson( gson.toJson( template ), BookingRoom.class );
         room.setRoomIdentifier( template.getRoomIdentifier() + "-" + suffix );
         return room;
+    }
+
+    private BookingRoom bookingRoomNamed( String roomTypeName ) {
+        BookingRoom room = new BookingRoom();
+        room.setRoomTypeName( roomTypeName );
+        return room;
+    }
+
+    private Reservation reservationWithOccupiedAndPlaceholder( String sourceName, String checkin, String checkout,
+            String occupiedRoomType, String occupiedRate, String placeholderRoomType, String placeholderRate ) {
+        Reservation reservation = reservationWithRates(
+                sourceName, checkin, checkout, "2025-11-01", occupiedRate );
+        BookingRoom occupied = reservation.getBookingRooms().get( 0 );
+        occupied.setRoomTypeName( occupiedRoomType );
+        BookingRoom placeholder = copyBookingRoom( occupied, "placeholder" );
+        placeholder.setRoomTypeName( placeholderRoomType );
+        placeholder.setDetailedRates( "[" + placeholderRate + "]" );
+        reservation.setBookingRooms( Arrays.asList( occupied, placeholder ) );
+        return reservation;
     }
 }

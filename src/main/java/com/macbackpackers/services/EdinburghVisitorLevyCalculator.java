@@ -173,7 +173,7 @@ public final class EdinburghVisitorLevyCalculator {
                     Collections.emptyList(), false, false, true );
         }
 
-        Map<LocalDate, BigDecimal> ratesByDate = reservation.getRatesByDate( gson );
+        Map<LocalDate, BigDecimal> ratesByDate = reservation.getLevyRatesByDate( gson );
         List<LevyNight> eligibleNights = getEligibleNights( ratesByDate, reservation.getCheckoutDateAsLocalDate(), stayDateFrom );
 
         boolean hostelworldUsesListedPrice = false;
@@ -241,7 +241,7 @@ public final class EdinburghVisitorLevyCalculator {
             return personNightRates;
         }
         for ( BookingRoom bookingRoom : reservation.getBookingRooms() ) {
-            if ( bookingRoom.getDetailedRates() == null ) {
+            if ( bookingRoom.getDetailedRates() == null || bookingRoom.isExcludedFromVisitorLevy() ) {
                 continue;
             }
             JsonArray detailedRates = gson.fromJson( bookingRoom.getDetailedRates(), JsonArray.class );

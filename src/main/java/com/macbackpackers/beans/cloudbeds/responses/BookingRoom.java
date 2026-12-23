@@ -1,6 +1,8 @@
 
 package com.macbackpackers.beans.cloudbeds.responses;
 
+import java.util.Locale;
+
 import org.apache.commons.lang3.builder.ToStringBuilder;
 
 import com.google.gson.annotations.SerializedName;
@@ -204,6 +206,20 @@ public class BookingRoom {
 
     public int getGuestCount() {
         return (adults == null ? 0 : adults) + (kids == null ? 0 : kids);
+    }
+
+    /**
+     * Splits and paid-bed room types are Cloudbeds placeholders, not occupied guest
+     * accommodation. Matches {@code Splits} exactly (case-insensitive) and any name
+     * containing {@code PAID BED} ({@code PAID BED}, {@code PAID BEDS},
+     * {@code PAID BED - NOT FOR SALE}, etc.).
+     */
+    public boolean isExcludedFromVisitorLevy() {
+        if ( roomTypeName == null || roomTypeName.trim().isEmpty() ) {
+            return false;
+        }
+        String upper = roomTypeName.trim().toUpperCase( Locale.ROOT );
+        return upper.contains( "PAID BED" ) || "SPLITS".equals( upper );
     }
 
     @Override

@@ -606,12 +606,30 @@ public class Reservation extends CloudbedsJsonResponse {
      * @return map of date to total rate for that night
      */
     public Map<LocalDate, BigDecimal> getRatesByDate( Gson gson ) {
+        return sumRatesByDate( gson, false );
+    }
+
+    /**
+     * Nightly accommodation rates for Edinburgh Visitor Levy: same as
+     * {@link #getRatesByDate(Gson)} but skipping Splits and paid-bed placeholder rooms.
+     *
+     * @param gson Gson encoder/decoder
+     * @return map of date to levy-eligible rate for that night
+     */
+    public Map<LocalDate, BigDecimal> getLevyRatesByDate( Gson gson ) {
+        return sumRatesByDate( gson, true );
+    }
+
+    private Map<LocalDate, BigDecimal> sumRatesByDate( Gson gson, boolean levyOnly ) {
         Map<LocalDate, BigDecimal> ratesByDate = new LinkedHashMap<>();
         if ( getBookingRooms() == null ) {
             return ratesByDate;
         }
         for ( BookingRoom bookingRoom : getBookingRooms() ) {
             if ( bookingRoom.getDetailedRates() == null ) {
+                continue;
+            }
+            if ( levyOnly && bookingRoom.isExcludedFromVisitorLevy() ) {
                 continue;
             }
             StreamSupport.stream( gson.fromJson( bookingRoom.getDetailedRates(), JsonArray.class ).spliterator(), false )
