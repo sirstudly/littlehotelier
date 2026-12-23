@@ -587,6 +587,9 @@ public class EdinburghVisitorLevyCalculatorTest {
 
         assertThat( calculation.getEligibleNights().size(), is( 0 ) );
         assertThat( calculation.getExpectedLevy(), comparesEqualTo( BigDecimal.ZERO.setScale( 2 ) ) );
+        assertThat( EdinburghVisitorLevyCalculator.buildAdjustmentNote( calculation ),
+                is( "No visitor levy due - Splits / paid bed nights are not charged "
+                        + "and there are no other levy nights. -RONBOT" ) );
     }
 
     @Test
@@ -607,6 +610,10 @@ public class EdinburghVisitorLevyCalculatorTest {
         assertThat( calculation.getHostelworldRateDelta(), comparesEqualTo( new BigDecimal( "-24.91" ) ) );
         assertThat( calculation.getLevyBase(), comparesEqualTo( new BigDecimal( "35.85" ) ) );
         assertThat( calculation.getExpectedLevy(), comparesEqualTo( new BigDecimal( "1.79" ) ) );
+        assertThat( EdinburghVisitorLevyCalculator.buildAdjustmentNote( calculation ),
+                is( "Visitor levy only applies to the first 5 nights. Charge for the first 1 nights is 35.85 "
+                        + "(HWL price listed + shortening 24.91) @ 5% = 1.79. "
+                        + "Splits / paid bed nights are excluded. -RONBOT" ) );
     }
 
     @Test

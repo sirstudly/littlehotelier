@@ -92,6 +92,7 @@ public final class EdinburghVisitorLevyCalculator {
         private final BigDecimal hostelworldRateDelta;
         private final boolean canceledOrNoShow;
         private final boolean longTermResident;
+        private boolean placeholderRoomsIgnored;
 
         public LevyCalculation( BigDecimal expectedLevy, BigDecimal levyBase, List<LevyNight> eligibleNights,
                 boolean hostelworldUsesListedPrice, boolean canceledOrNoShow ) {
@@ -149,6 +150,13 @@ public final class EdinburghVisitorLevyCalculator {
             return longTermResident;
         }
 
+        /**
+         * True if the booking has Splits or paid-bed rooms, which were left out of the calculation.
+         */
+        public boolean isPlaceholderRoomsIgnored() {
+            return placeholderRoomsIgnored;
+        }
+
         public BigDecimal getEligibleRatesTotal() {
             return eligibleNights.stream()
                     .map( LevyNight::getRate )
@@ -175,6 +183,9 @@ public final class EdinburghVisitorLevyCalculator {
 
         Map<LocalDate, BigDecimal> ratesByDate = reservation.getLevyRatesByDate( gson );
         List<LevyNight> eligibleNights = getEligibleNights( ratesByDate, reservation.getCheckoutDateAsLocalDate(), stayDateFrom );
+
+        boolean placeholderRoomsIgnored = reservation.getBookingRooms() != null
+                && reservation.getBookingRooms().stream().anyMatch( BookingRoom::isExcludedFromVisitorLevy );
 
         boolean hostelworldUsesListedPrice = false;
         BigDecimal levyBase;
@@ -214,10 +225,12 @@ public final class EdinburghVisitorLevyCalculator {
                         .divide( allNightsTotal, 10, RoundingMode.HALF_UP );
             }
             expectedLevy = levyBase.multiply( LEVY_RATE ).setScale( 2, RoundingMode.HALF_UP );
-            return new LevyCalculation( expectedLevy.setScale( 2, RoundingMode.HALF_UP ),
+            LevyCalculation calculation = new LevyCalculation( expectedLevy.setScale( 2, RoundingMode.HALF_UP ),
                     levyBase.setScale( 2, RoundingMode.HALF_UP ),
                     eligibleNights, hostelworldUsesListedPrice,
                     rateDelta.setScale( 2, RoundingMode.HALF_UP ), false, false );
+            calculation.placeholderRoomsIgnored = placeholderRoomsIgnored;
+            return calculation;
         }
         else {
             levyBase = BigDecimal.ZERO;
@@ -229,9 +242,11 @@ public final class EdinburghVisitorLevyCalculator {
             }
         }
 
-        return new LevyCalculation( expectedLevy.setScale( 2, RoundingMode.HALF_UP ),
+        LevyCalculation calculation = new LevyCalculation( expectedLevy.setScale( 2, RoundingMode.HALF_UP ),
                 levyBase.setScale( 2, RoundingMode.HALF_UP ),
                 eligibleNights, hostelworldUsesListedPrice, false );
+        calculation.placeholderRoomsIgnored = placeholderRoomsIgnored;
+        return calculation;
     }
 
     static List<PersonNightRate> getEligiblePersonNightRates( Reservation reservation, Gson gson,
@@ -358,6 +373,12 @@ public final class EdinburghVisitorLevyCalculator {
             return "Long-term resident - visitor levy not applicable. -RONBOT";
         }
 
+        if ( calculation.getEligibleNights().isEmpty() ) {
+            return calculation.isPlaceholderRoomsIgnored()
+                    ? "No visitor levy due - Splits / paid bed nights are not charged and there are no other levy nights. -RONBOT"
+                    : "No visitor levy due - there are no levy nights on this booking. -RONBOT";
+        }
+
         StringBuilder note = new StringBuilder( "Visitor levy only applies to the first 5 nights. " );
         note.append( "Charge for the first " ).append( calculation.getEligibleNights().size() ).append( " nights is " );
         note.append( calculation.getLevyBase() );
@@ -374,6 +395,9 @@ public final class EdinburghVisitorLevyCalculator {
             }
         }
         note.append( " @ 5% = " ).append( calculation.getExpectedLevy() );
+        if ( calculation.isPlaceholderRoomsIgnored() ) {
+            note.append( ". Splits / paid bed nights are excluded" );
+        }
         note.append( ". -RONBOT" );
         return note.toString();
     }
