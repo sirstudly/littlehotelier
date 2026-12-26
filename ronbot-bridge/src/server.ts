@@ -319,15 +319,13 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
 
   processingChats.add(chatKey);
   let typingTimer: ReturnType<typeof setInterval> | undefined;
-  // Group follow-ups often stay silent; don't show "typing" until we actually reply.
-  const deferTyping = msg.isGroup && reason === "followup";
   try {
-    if (!deferTyping) {
-      await waha.startTyping(chatId);
-      typingTimer = setInterval(() => {
-        void waha.startTyping(chatId);
-      }, 15_000);
-    }
+    // Show typing for every handled turn, including group follow-ups that may
+    // end in NO_REPLY, so staff can see the bot is considering the message.
+    await waha.startTyping(chatId);
+    typingTimer = setInterval(() => {
+      void waha.startTyping(chatId);
+    }, 15_000);
 
     let images: { data: string; mimeType: string }[] | undefined;
     if (msg.media) {
@@ -435,9 +433,6 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
     if (isNoReply(answer)) {
       console.log(`silence NO_REPLY chat=${chatId} from=${senderId}`);
       return;
-    }
-    if (deferTyping) {
-      await waha.startTyping(chatId);
     }
     let lastId: string | undefined;
     let sentAny = false;
