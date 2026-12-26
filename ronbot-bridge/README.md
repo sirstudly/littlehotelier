@@ -70,7 +70,7 @@ RONBOT_SQL_RO_USER=readonly
 RONBOT_SQL_RO_PASSWORD=...
 ```
 
-The bridge forwards `RONBOT_SQL_RO_*` to the MCP child only when user and password are both set. The MySQL grant for that user must allow connections from the Tailscale egress node (`TS_HOSTNAME`, default `tailscale-mysql-egress`).
+The bridge forwards `RONBOT_SQL_RO_*` to the ops MCP child only when user and password are both set. Reception children get `RONBOT_SQL_RO_<PROP>_*` for the allowed property only. The MySQL grant for those users must allow connections from the Tailscale egress node (`TS_HOSTNAME`, default `tailscale-mysql-egress`).
 
 ## Docker Compose
 
@@ -95,7 +95,7 @@ Build context is the **repo root**. The bridge image builds `ronbot-mcp` (`dist`
 
 Tagged groups inject `DefaultProperty` into the agent prompt. DMs infer the default from the sender’s tagged-group memberships; if they belong to multiple tagged properties, ronbot asks which one unless the message already names a property.
 
-### Personas (`ops`, `events`)
+### Personas (`ops`, `reception`, `events`)
 
 Each allowlisted group has a **persona** that decides the agent's tools and system prompt. Set it per group in `config/groups.json` (default `ops`):
 
@@ -103,6 +103,7 @@ Each allowlisted group has a **persona** that decides the agent's tools and syst
 {
   "groups": [
     { "id": "120363...@g.us", "property": "hsh" },
+    { "id": "120363...@g.us", "persona": "reception", "property": "crh" },
     { "id": "120363...@g.us", "persona": "events" }
   ]
 }
@@ -110,16 +111,19 @@ Each allowlisted group has a **persona** that decides the agent's tools and syst
 
 | Persona | Who | Tools | Working directory |
 |---------|-----|-------|-------------------|
-| `ops` | Hostel staff groups | `ronbot-ops` MCP (Cloudbeds, jobs, logs, SQL), plus `read`/`grep`/`glob`/`ls` on the source tree, `generateImage`, web search, web fetch. **No shell, edit, delete, or subagent tools** (allowlist `OPS_TOOLS` plus deny-list in `personas.ts`) | repo root (compose masks `.env`, `credentials/`, `chromeprofile/`; see `.cursorignore`) |
-| `events` | Events group; members with no ops group | Web search, web fetch, `generateImage`, and the `mcp` group (which only carries the custom `send_image` tool; no MCP servers are configured). No ops MCP, shell, file, or subagent tools | empty sandbox (`RONBOT_EVENTS_SANDBOX_DIR`, default `$TMPDIR/ronbot-events`) |
+| `ops` | Hostel staff groups | `ronbot-ops` MCP (Cloudbeds, jobs, logs, SQL, Metabase), plus `read`/`grep`/`glob`/`ls` on the source tree, `generateImage`, web search, web fetch. **No shell, edit, delete, or subagent tools** (allowlist `OPS_TOOLS` plus deny-list in `personas.ts`) | repo root (compose masks `.env`, `credentials/`, `chromeprofile/`; see `.cursorignore`) |
+| `reception` | Per-hostel reception groups | Same hostel tools as `ops` except Metabase / scratch tables. Property-scoped tools are limited to the group's `property`. `get_availability` may query any hostel. Occupancy, Channel Production, and emailed reports stay on the allowed property. SQL uses that property's read-only user (`RONBOT_SQL_RO_<PROP>_*`), never the processor RW account. | repo root (same path guard as `ops`) |
+| `events` | Events group; members with no ops or reception group | Web search, web fetch, `generateImage`, and the `mcp` group (which only carries the custom `send_image` tool; no MCP servers are configured). No ops MCP, shell, file, or subagent tools | empty sandbox (`RONBOT_EVENTS_SANDBOX_DIR`, default `$TMPDIR/ronbot-events`) |
 
 - **Groups** always use their own persona.
-- **Direct messages** use the sender's persona. If the sender is in any `ops` group, they get `ops` (ops wins). Otherwise, an events-group member gets `events`.
+- **Direct messages** use the sender's persona. If the sender is in any `ops` group, they get `ops` (ops wins). Otherwise a reception-group member gets `reception` with the union of their reception properties. Otherwise, an events-group member gets `events`.
 - Persona is read from `groups.json` only. If `RONBOT_WHATSAPP_GROUPS` is set, it replaces `groups.json` and every group is `ops`.
-- `events` prompts omit hostel context lines (`DefaultProperty`, `Requester`).
-- Incoming images go to both personas, since they are sent as message input, not as a tool.
+- Invalid personas are not allowlisted (they do not fall back to `ops`). A `reception` group without a valid `property` is not allowlisted.
+- `events` prompts omit hostel context lines (`DefaultProperty`, `Requester`). Reception prompts include `AllowedProperties`.
+- Incoming images go to every persona, since they are sent as message input, not as a tool.
+- File tools may still read other hostels' logs under the repo; MCP `search_logs` stays on the requested property, and reception may only request an allowed property.
 
-Persona definitions: [`src/agent/personas.ts`](src/agent/personas.ts) (`buildAgentOptions`) and [`src/agent/personas/eventsPrompt.ts`](src/agent/personas/eventsPrompt.ts).
+Persona definitions: [`src/agent/personas.ts`](src/agent/personas.ts) (`buildAgentOptions`), [`src/agent/personas/eventsPrompt.ts`](src/agent/personas/eventsPrompt.ts), and [`src/agent/personas/receptionPrompt.ts`](src/agent/personas/receptionPrompt.ts).
 
 ### Sending images ("draw me a sheep")
 

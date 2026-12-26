@@ -15,7 +15,8 @@
     "check:job-mutations": "tsx scripts/check-job-mutations.ts",
     "check:adhoc-sql": "tsx scripts/check-adhoc-sql.ts",
     "check:email-report": "tsx scripts/check-email-report.ts",
-    "check:scratch-materialize": "tsx scripts/check-scratch-materialize.ts"
+    "check:scratch-materialize": "tsx scripts/check-scratch-materialize.ts",
+    "check:mcp-scope": "tsx scripts/check-mcp-scope.ts"
   },
   "engines": {
     "node": ">=22.13"

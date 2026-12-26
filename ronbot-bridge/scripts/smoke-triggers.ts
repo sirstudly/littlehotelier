@@ -415,6 +415,19 @@ assert(
   ).length === 0,
   "DM with no tagged groups → no property context",
 );
+{
+  const { config } = await import("../src/env.js");
+  const recGroup = "120363crhrec000000@g.us";
+  if (!config.groups.some((g) => g.id === recGroup)) {
+    config.groups.push({ id: recGroup, persona: "reception", property: "crh" });
+  }
+  assert(
+    propertyContextLines(true, recGroup, member, membership, "reception").some((l) =>
+      l.startsWith("AllowedProperties=crh"),
+    ),
+    "reception group prompt gets AllowedProperties",
+  );
+}
 
 // LID + phoneNumber extraction (WAHA NOWEB / addressingMode=lid)
 const { extractParticipantIds } = await import("../src/waha/client.js");
@@ -601,21 +614,36 @@ const { transcriptEntryFromPayload } = await import("../src/transcript.js");
         groups: [
           { id: "120363eee@g.us", persona: "events" },
           { id: "120363fff@g.us", persona: "nope" },
+          { id: "120363rec@g.us", persona: "reception", property: "crh" },
+          { id: "120363nop@g.us", persona: "reception" },
         ],
       }),
-    ) === JSON.stringify([{ id: "120363eee@g.us", persona: "events" }, { id: "120363fff@g.us" }]),
-    "parse groups.json persona; invalid persona dropped",
+    ) ===
+      JSON.stringify([
+        { id: "120363eee@g.us", persona: "events" },
+        { id: "120363rec@g.us", property: "crh", persona: "reception" },
+      ]),
+    "parse groups.json persona; invalid persona and reception without property dropped",
   );
 
   const opsGroup = "120363ops000000000@g.us";
   const eventsGroup = "120363evt000000000@g.us";
+  const receptionGroup = "120363rec000000000@g.us";
+  const receptionHshGroup = "120363reh000000000@g.us";
   if (!personaConfig.groups.some((g) => g.id === opsGroup)) {
     personaConfig.groups.push({ id: opsGroup, persona: "ops" });
   }
   if (!personaConfig.groups.some((g) => g.id === eventsGroup)) {
     personaConfig.groups.push({ id: eventsGroup, persona: "events" });
   }
+  if (!personaConfig.groups.some((g) => g.id === receptionGroup)) {
+    personaConfig.groups.push({ id: receptionGroup, persona: "reception", property: "crh" });
+  }
+  if (!personaConfig.groups.some((g) => g.id === receptionHshGroup)) {
+    personaConfig.groups.push({ id: receptionHshGroup, persona: "reception", property: "hsh" });
+  }
   assert(getGroupPersona(eventsGroup) === "events", "events group resolves to events persona");
+  assert(getGroupPersona(receptionGroup) === "reception", "reception group resolves to reception persona");
   assert(getGroupPersona(groupId) === "ops", "untagged group defaults to ops persona");
 
   const personaMembership = new MembershipCache({} as never);
@@ -626,11 +654,31 @@ const { transcriptEntryFromPayload } = await import("../src/transcript.js");
     }) as never;
   const eventsOnly = "77700011122255@lid";
   const inBoth = "77700011122266@lid";
+  const receptionOnly = "77700011122277@lid";
+  const receptionAndOps = "77700011122288@lid";
+  const twoReception = "77700011122299@lid";
   personaMembership.applyParticipantEvent(joinEvent(eventsGroup, eventsOnly));
   personaMembership.applyParticipantEvent(joinEvent(eventsGroup, inBoth));
   personaMembership.applyParticipantEvent(joinEvent(opsGroup, inBoth));
+  personaMembership.applyParticipantEvent(joinEvent(receptionGroup, receptionOnly));
+  personaMembership.applyParticipantEvent(joinEvent(receptionGroup, receptionAndOps));
+  personaMembership.applyParticipantEvent(joinEvent(opsGroup, receptionAndOps));
+  personaMembership.applyParticipantEvent(joinEvent(receptionGroup, twoReception));
+  personaMembership.applyParticipantEvent(joinEvent(receptionHshGroup, twoReception));
   assert(personaMembership.getSenderPersona(eventsOnly) === "events", "events-only DM uses events");
   assert(personaMembership.getSenderPersona(inBoth) === "ops", "dual member DM uses ops (ops wins)");
+  assert(personaMembership.getSenderPersona(receptionOnly) === "reception", "reception-only DM uses reception");
+  assert(
+    JSON.stringify(personaMembership.getSenderReceptionProperties(receptionOnly)) ===
+      JSON.stringify(["crh"]),
+    "reception-only DM allowed properties",
+  );
+  assert(personaMembership.getSenderPersona(receptionAndOps) === "ops", "ops wins over reception in DM");
+  assert(
+    JSON.stringify(personaMembership.getSenderReceptionProperties(twoReception)) ===
+      JSON.stringify(["crh", "hsh"]),
+    "two reception groups union properties",
+  );
   assert(
     personaMembership.getSenderPersona("77700099999999@lid") === undefined,
     "unknown sender has no persona",
@@ -670,10 +718,26 @@ const { transcriptEntryFromPayload } = await import("../src/transcript.js");
   const opsOpts = buildAgentOptions("ops", inputs());
   assert(mcpEnvCalls === 1, "ops reads MCP env once");
   assert(opsOpts.local?.cwd === "/repo", "ops cwd is the repo");
-  assert(opsOpts.tools === undefined, "ops keeps the default toolset");
+  assert(
+    JSON.stringify(opsOpts.tools) ===
+      JSON.stringify(["read", "grep", "glob", "ls", "mcp", "generateImage", "webSearch", "webFetch"]),
+    "ops tools: read-only source + mcp + images + web",
+  );
   assert(opsOpts.mcpServers !== undefined && "ronbot-ops" in opsOpts.mcpServers, "ops has ronbot-ops MCP");
 
-  assert(PERSONAS.ops.hostelContext && !PERSONAS.events.hostelContext, "hostel context only for ops");
+  const recOpts = buildAgentOptions("reception", inputs());
+  assert(mcpEnvCalls === 2, "reception reads MCP env once");
+  assert(recOpts.local?.cwd === "/repo", "reception cwd is the repo");
+  assert(JSON.stringify(recOpts.tools) === JSON.stringify(opsOpts.tools), "reception tools match ops");
+  assert(
+    recOpts.mcpServers !== undefined && "ronbot-ops" in recOpts.mcpServers,
+    "reception has ronbot-ops MCP",
+  );
+
+  assert(
+    PERSONAS.ops.hostelContext && PERSONAS.reception.hostelContext && !PERSONAS.events.hostelContext,
+    "hostel context for ops and reception",
+  );
   assert(
     !/cloudbeds|mcp|ronbot-ops/i.test(PERSONAS.events.systemPrompt),
     "events prompt does not reference hostel tooling",
@@ -693,6 +757,12 @@ const { transcriptEntryFromPayload } = await import("../src/transcript.js");
     "events prompt explains drawing and sending pictures",
   );
   assert(PERSONAS.ops.systemPrompt.includes("send_image"), "ops prompt covers send_image");
+  assert(PERSONAS.reception.systemPrompt.includes("AllowedProperties"), "reception prompt requires AllowedProperties");
+  assert(!/metabase/i.test(PERSONAS.reception.systemPrompt), "reception prompt omits Metabase");
+  assert(
+    PERSONAS.reception.systemPrompt.includes("get_availability"),
+    "reception prompt keeps availability",
+  );
 }
 
 // --- Image sending: send_image tool, validation, tracking, WAHA payload ---

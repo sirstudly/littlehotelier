@@ -22,10 +22,17 @@ const PROPERTY_ORDER = new Map(
 );
 
 /**
- * DM persona priority follows PERSONA_IDS order: `ops` before `events`.
- * A sender in both an ops group and an events group DMs as ops.
+ * DM persona priority follows PERSONA_IDS order: `ops` > `reception` > `events`.
+ * A sender in both an ops group and a reception/events group DMs as ops.
  */
 const PERSONA_ORDER = new Map(PERSONA_IDS.map((id, index) => [id, index] as const));
+
+function sortedProperties(set: Set<PropertyId> | undefined): PropertyId[] {
+  if (!set || set.size === 0) return [];
+  return [...set].sort(
+    (a, b) => (PROPERTY_ORDER.get(a) ?? 99) - (PROPERTY_ORDER.get(b) ?? 99),
+  );
+}
 
 function addToSet<K, V>(map: Map<K, Set<V>>, key: K, value: V): void {
   let set = map.get(key);
@@ -61,6 +68,8 @@ export class MembershipCache {
   private members = new Set<string>();
   /** senderJid → properties from tagged groups they belong to */
   private memberProperties = new Map<string, Set<PropertyId>>();
+  /** senderJid → properties from reception groups only */
+  private memberReceptionProperties = new Map<string, Set<PropertyId>>();
   /** senderJid → personas of every allowlisted group they belong to */
   private memberPersonas = new Map<string, Set<PersonaId>>();
   /** jid → other identities of the same participant (LID ↔ phone) */
@@ -76,16 +85,17 @@ export class MembershipCache {
 
   /** Deduped property codes for a sender, in stable crh/hsh/rmb/lsh order. */
   getSenderProperties(senderId: string): PropertyId[] {
-    const set = this.memberProperties.get(normalizeJid(senderId));
-    if (!set || set.size === 0) return [];
-    return [...set].sort(
-      (a, b) => (PROPERTY_ORDER.get(a) ?? 99) - (PROPERTY_ORDER.get(b) ?? 99),
-    );
+    return sortedProperties(this.memberProperties.get(normalizeJid(senderId)));
+  }
+
+  /** Reception-group properties for a sender (DM allowlist when persona is reception). */
+  getSenderReceptionProperties(senderId: string): PropertyId[] {
+    return sortedProperties(this.memberReceptionProperties.get(normalizeJid(senderId)));
   }
 
   /**
    * Persona for a 1:1 DM: highest-priority persona among the sender's allowlisted groups
-   * (`ops` wins over `events`). Undefined when the sender is not a known member.
+   * (`ops` wins over `reception` and `events`). Undefined when the sender is not a known member.
    */
   getSenderPersona(senderId: string): PersonaId | undefined {
     const set = this.memberPersonas.get(normalizeJid(senderId));
@@ -151,6 +161,7 @@ export class MembershipCache {
   private async doRefresh(): Promise<void> {
     const next = new Set<string>();
     const nextProps = new Map<string, Set<PropertyId>>();
+    const nextReceptionProps = new Map<string, Set<PropertyId>>();
     const nextPersonas = new Map<string, Set<PersonaId>>();
     const nextLinks = new Map<string, Set<string>>();
 
@@ -166,6 +177,9 @@ export class MembershipCache {
             next.add(jid);
             addToSet(nextPersonas, jid, persona);
             if (group.property) addToSet(nextProps, jid, group.property);
+            if (persona === "reception" && group.property) {
+              addToSet(nextReceptionProps, jid, group.property);
+            }
           }
         }
       } catch (err) {
@@ -174,6 +188,7 @@ export class MembershipCache {
     }
     this.members = next;
     this.memberProperties = nextProps;
+    this.memberReceptionProperties = nextReceptionProps;
     this.memberPersonas = nextPersonas;
     this.linkedIds = nextLinks;
     this.lastRefreshMs = Date.now();
@@ -184,6 +199,10 @@ export class MembershipCache {
 
   private addMemberProperty(senderId: string, property: PropertyId): void {
     addToSet(this.memberProperties, normalizeJid(senderId), property);
+  }
+
+  private addMemberReceptionProperty(senderId: string, property: PropertyId): void {
+    addToSet(this.memberReceptionProperties, normalizeJid(senderId), property);
   }
 
   private addMemberPersona(senderId: string, persona: PersonaId): void {
@@ -216,6 +235,7 @@ export class MembershipCache {
         this.members.add(id);
         this.addMemberPersona(id, persona);
         if (property) this.addMemberProperty(id, property);
+        if (persona === "reception" && property) this.addMemberReceptionProperty(id, property);
       }
     }
   }

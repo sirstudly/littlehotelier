@@ -95,7 +95,7 @@ async function main(): Promise<void> {
     repoRoot: root,
     eventsSandboxDir: outside,
     mcpEntry: config.mcpEntry,
-    mcpEnv,
+    mcpEnv: () => mcpEnv(),
   });
   const withMcp = process.env.SMOKE_MCP === "1";
   if (!withMcp) delete options.mcpServers;

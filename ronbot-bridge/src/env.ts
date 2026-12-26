@@ -40,9 +40,12 @@ export type PropertyId = (typeof PROPERTY_IDS)[number];
 
 /**
  * Personas decide which tools and prompt an agent gets for a chat.
- * `ops`: hostel staff (Cloudbeds MCP). `events`: web-only, no MCP, sandboxed cwd.
+ * `ops`: hostel staff (Cloudbeds MCP, all properties).
+ * `reception`: same hostel tools as ops except Metabase, scoped to the group's property.
+ * `events`: web-only, no MCP, sandboxed cwd.
+ * DM priority follows this order: ops > reception > events.
  */
-export const PERSONA_IDS = ["ops", "events"] as const;
+export const PERSONA_IDS = ["ops", "reception", "events"] as const;
 export type PersonaId = (typeof PERSONA_IDS)[number];
 export const DEFAULT_PERSONA: PersonaId = "ops";
 
@@ -126,8 +129,15 @@ export function parseGroupsJson(raw: unknown): GroupEntry[] {
         item.persona != null ? normalizePersonaId(String(item.persona)) : undefined;
       if (item.persona != null && !persona) {
         console.warn(
-          `invalid persona "${String(item.persona)}" for group ${id}; using default persona "${DEFAULT_PERSONA}"`,
+          `invalid persona "${String(item.persona)}" for group ${id}; not allowlisting`,
         );
+        continue;
+      }
+      if (persona === "reception" && !property) {
+        console.warn(
+          `reception group ${id} requires a valid property; not allowlisting`,
+        );
+        continue;
       }
       const entry: GroupEntry = { id };
       if (property) entry.property = property;
@@ -160,9 +170,9 @@ export const config = {
   wahaSession: env("WAHA_SESSION", "default"),
   mention: env("RONBOT_MENTION", "@ronbot"),
   followUpMinutes: envInt("RONBOT_FOLLOWUP_MINUTES", 15),
-  transcriptLimit: envInt("RONBOT_TRANSCRIPT_LIMIT", 40),
+  transcriptLimit: envInt("RONBOT_TRANSCRIPT_LIMIT", 150),
   /** Messages fetched from WAHA per chat id the first time a chat is seen after startup; 0 disables. */
-  backfillLimit: envInt("RONBOT_BACKFILL_LIMIT", 40),
+  backfillLimit: envInt("RONBOT_BACKFILL_LIMIT", 80),
   /** Recent question/answer pairs shown in the "Recent ronbot exchanges" prompt section. */
   exchangePairs: envInt("RONBOT_EXCHANGE_PAIRS", 5),
   membershipRefreshMs: envInt("RONBOT_MEMBERSHIP_REFRESH_MS", 5 * 60 * 1000),
@@ -221,6 +231,25 @@ export const config = {
   sqlRoPort: env("RONBOT_SQL_RO_PORT"),
   sqlRoUser: env("RONBOT_SQL_RO_USER"),
   sqlRoPassword: process.env.RONBOT_SQL_RO_PASSWORD ?? "",
+  /** Per-property RO users for reception SQL; never the processor RW accounts. */
+  sqlRoByProperty: {
+    crh: {
+      user: env("RONBOT_SQL_RO_CRH_USER"),
+      password: process.env.RONBOT_SQL_RO_CRH_PASSWORD ?? "",
+    },
+    hsh: {
+      user: env("RONBOT_SQL_RO_HSH_USER"),
+      password: process.env.RONBOT_SQL_RO_HSH_PASSWORD ?? "",
+    },
+    rmb: {
+      user: env("RONBOT_SQL_RO_RMB_USER"),
+      password: process.env.RONBOT_SQL_RO_RMB_PASSWORD ?? "",
+    },
+    lsh: {
+      user: env("RONBOT_SQL_RO_LSH_USER"),
+      password: process.env.RONBOT_SQL_RO_LSH_PASSWORD ?? "",
+    },
+  } satisfies Record<PropertyId, { user: string; password: string }>,
   /** Optional overrides for the GCP secrets ronbot_gmail_user / ronbot_gmail_app_password (email_spreadsheet). */
   gmailUser: env("RONBOT_GMAIL_USER"),
   gmailAppPassword: process.env.RONBOT_GMAIL_APP_PASSWORD ?? "",
@@ -252,6 +281,10 @@ const STARTUP_ONLY_SECRETS = [
   "WAHA_API_KEY",
   "RONBOT_TOKEN",
   "RONBOT_SQL_RO_PASSWORD",
+  "RONBOT_SQL_RO_CRH_PASSWORD",
+  "RONBOT_SQL_RO_HSH_PASSWORD",
+  "RONBOT_SQL_RO_RMB_PASSWORD",
+  "RONBOT_SQL_RO_LSH_PASSWORD",
   "RONBOT_GMAIL_APP_PASSWORD",
   "METABASE_API_KEY",
   "ANALYTICS_ADHOC_RW_PASSWORD",

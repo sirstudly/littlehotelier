@@ -9,6 +9,8 @@ MCP ops server for Cloudbeds. Exposes allowlisted job enqueue, job/queue queries
 
 Cloudbeds mutations are never done from MCP. DB writes are limited to allowlisted `wp_lh_jobs` enqueue, ops-safe job status/param edits, and CRUD on live `job_scheduler` / `job_scheduler_param`.
 
+WhatsApp `reception` agents start this server with `RONBOT_MCP_PERSONA=reception` and `RONBOT_MCP_ALLOWED_PROPERTIES` (comma-separated). Unset means unrestricted (Cursor IDE and WhatsApp `ops`). Reception rejects other hostels on property-scoped tools, defaults occupancy / Channel Production to the allowed set, refuses report `property=all`, and does not register Metabase tools. `get_availability` stays all-hostel.
+
 ## Tools
 
 | Tool | Purpose |
@@ -214,6 +216,8 @@ RONBOT_SQL_RO_PASSWORD=...
 # RONBOT_SQL_RO_PORT=3306
 ```
 
+Reception WhatsApp SQL uses per-property users instead (`RONBOT_SQL_RO_CRH_USER` / `_PASSWORD`, and the HSH/RMB/LSH equivalents). Create them with [`scripts/apply-reception-sql-ro.sh`](../scripts/apply-reception-sql-ro.sh). A reception MCP child is started with `RONBOT_MCP_ALLOWED_PROPERTIES` and those per-property credentials only.
+
 - `run_sql`: `property`, `sql`, optional `max_rows` (default 200, max 1000), optional `requested_by`
   - Exactly one `SELECT` (UNIONs, subqueries, cross-database joins OK); no table restrictions
   - Rejected: `SLEEP` / `BENCHMARK` / `GET_LOCK` / `LOAD_FILE` (and other lock functions), `FOR UPDATE`, `LOCK IN SHARE MODE`, `SELECT ... INTO`
@@ -373,6 +377,7 @@ MCP `dist` is compiled inside the `ronbot-bridge` image; rebuilding the bridge i
 - `insert_job` / `create_job_scheduler` classname comes only from `config/job-allowlist.json`
 - Job status changes are ops-safe transition-gated; never set `completed` / `processing` from MCP
 - `run_sql` / `describe_sql_tables` use a dedicated read-only DB user (`SELECT` + `SHOW VIEW` only), never the read/write pool
+- Reception SQL uses per-property RO users (`RONBOT_SQL_RO_CRH_*` etc., `scripts/apply-reception-sql-ro.sh`). A scoped MCP process never falls back to the all-hostel ops RO user
 - Those tools are not registered unless `RONBOT_SQL_RO_USER` / `RONBOT_SQL_RO_PASSWORD` are set. `ronbot-bridge` forwards them to its MCP child when set (Compose uses `RONBOT_SQL_RO_HOST=mysql-tailscale`), so WhatsApp staff get them in production
 - Booking/transaction responses redact full card numbers
 - Optional shared secret: `X-Ronbot-Token` / `RONBOT_TOKEN`

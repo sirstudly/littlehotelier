@@ -384,6 +384,15 @@ services:
       - RONBOT_SQL_RO_HOST=mysql-tailscale
       - RONBOT_SQL_RO_USER=${RONBOT_SQL_RO_USER:-}
       - RONBOT_SQL_RO_PASSWORD=${RONBOT_SQL_RO_PASSWORD:-}
+      # Per-property RO users for reception SQL; ops keeps the all-hostel user above.
+      - RONBOT_SQL_RO_CRH_USER=${RONBOT_SQL_RO_CRH_USER:-}
+      - RONBOT_SQL_RO_CRH_PASSWORD=${RONBOT_SQL_RO_CRH_PASSWORD:-}
+      - RONBOT_SQL_RO_HSH_USER=${RONBOT_SQL_RO_HSH_USER:-}
+      - RONBOT_SQL_RO_HSH_PASSWORD=${RONBOT_SQL_RO_HSH_PASSWORD:-}
+      - RONBOT_SQL_RO_RMB_USER=${RONBOT_SQL_RO_RMB_USER:-}
+      - RONBOT_SQL_RO_RMB_PASSWORD=${RONBOT_SQL_RO_RMB_PASSWORD:-}
+      - RONBOT_SQL_RO_LSH_USER=${RONBOT_SQL_RO_LSH_USER:-}
+      - RONBOT_SQL_RO_LSH_PASSWORD=${RONBOT_SQL_RO_LSH_PASSWORD:-}
       # MCP email_spreadsheet: Gmail creds come from GCP secrets ronbot_gmail_user / ronbot_gmail_app_password
       - RONBOT_REPORT_FROM_NAME=${RONBOT_REPORT_FROM_NAME:-RONBOT}
       # Optional "Send mail as" alias of the Gmail user; blank sends from the Gmail user itself

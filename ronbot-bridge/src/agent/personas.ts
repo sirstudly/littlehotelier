@@ -2,6 +2,7 @@ import type { AgentOptions } from "@cursor/sdk";
 import type { PersonaId } from "../env.js";
 import { SYSTEM_PROMPT } from "./systemPrompt.js";
 import { EVENTS_PROMPT } from "./personas/eventsPrompt.js";
+import { RECEPTION_PROMPT } from "./personas/receptionPrompt.js";
 
 export interface PersonaDefinition {
   id: PersonaId;
@@ -14,6 +15,11 @@ export const PERSONAS: Record<PersonaId, PersonaDefinition> = {
   ops: {
     id: "ops",
     systemPrompt: SYSTEM_PROMPT,
+    hostelContext: true,
+  },
+  reception: {
+    id: "reception",
+    systemPrompt: RECEPTION_PROMPT,
     hostelContext: true,
   },
   events: {
@@ -59,12 +65,12 @@ export interface AgentBuildInputs {
   apiKey?: string;
   modelId: string;
   agentName: string;
-  /** littlehotelier checkout; `ops` runs here with the ronbot-ops MCP. */
+  /** littlehotelier checkout; `ops` and `reception` run here with the ronbot-ops MCP. */
   repoRoot: string;
   /** Empty directory for `events`; must not contain secrets or the repo. */
   eventsSandboxDir: string;
   mcpEntry: string;
-  /** Env for the ronbot-ops stdio child (ops only; never passed to events). */
+  /** Env for the ronbot-ops stdio child (ops and reception; never passed to events). */
   mcpEnv: () => Record<string, string>;
 }
 

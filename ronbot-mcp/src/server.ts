@@ -7,7 +7,16 @@ import {
   resolveInternalRecipient,
   resolveInternalRecipientList,
 } from "./email/recipientPolicy.js";
-import { assertProperty, loadJobAllowlist, loadProperties } from "./config/properties.js";
+import { loadJobAllowlist, loadProperties } from "./config/properties.js";
+import {
+  assertAllowedProperty,
+  metabaseToolsEnabled,
+  resolveAvailabilityFanout,
+  resolveChannelReportTargets,
+  resolveEvlReportTargets,
+  resolveScopedFanout,
+  scratchToolsEnabled,
+} from "./config/scope.js";
 import { validateStayDigestParameters } from "./jobs/stayContactDigest.js";
 import {
   BOOKING_SQL_HINT,
@@ -79,7 +88,6 @@ function fail(err: unknown) {
 
 const propertySchema = z.enum(["crh", "hsh", "rmb", "lsh"]);
 const edinburghPropertySchema = z.enum(["crh", "hsh", "rmb"]);
-const EDINBURGH_PROPERTIES = ["crh", "hsh", "rmb"] as const;
 const ALL_PROPERTIES = ["crh", "hsh", "rmb", "lsh"] as const;
 type PropertyId = (typeof ALL_PROPERTIES)[number];
 const yearMonth = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Expected YYYY-MM");
@@ -129,6 +137,7 @@ export function createServer(): McpServer {
     },
     async ({ property, job_id }) => {
       try {
+        assertAllowedProperty(property);
         const job = await jobsDb.getJob(property, job_id);
         if (!job) return fail(new Error(`Job ${job_id} not found`));
         return ok(job);
@@ -153,6 +162,7 @@ export function createServer(): McpServer {
     },
     async (args) => {
       try {
+        assertAllowedProperty(args.property);
         const rows = await jobsDb.listJobs(args.property, {
           status: args.status,
           classname: args.classname,
@@ -179,6 +189,7 @@ export function createServer(): McpServer {
     },
     async ({ property, active_only, classname }) => {
       try {
+        assertAllowedProperty(property);
         return ok(
           await jobSchedulerDb.listJobSchedulers(property, {
             activeOnly: active_only ?? true,
@@ -200,6 +211,7 @@ export function createServer(): McpServer {
     },
     async ({ property, scheduler_id }) => {
       try {
+        assertAllowedProperty(property);
         const row = await jobSchedulerDb.getJobScheduler(property, scheduler_id);
         if (!row) return fail(new Error(`Scheduler ${scheduler_id} not found`));
         return ok(row);
@@ -215,6 +227,7 @@ export function createServer(): McpServer {
     { property: propertySchema },
     async ({ property }) => {
       try {
+        assertAllowedProperty(property);
         return ok(await getJobQueueStats(property));
       } catch (err) {
         return fail(err);
@@ -233,6 +246,7 @@ export function createServer(): McpServer {
     },
     async ({ property, pattern, max_lines, file }) => {
       try {
+        assertAllowedProperty(property);
         return ok(searchLogs(property, pattern, { maxLines: max_lines, file }));
       } catch (err) {
         return fail(err);
@@ -249,6 +263,7 @@ export function createServer(): McpServer {
     },
     async ({ property, query }) => {
       try {
+        assertAllowedProperty(property);
         return ok(await readApi.getBooking({ property, query }));
       } catch (err) {
         return fail(err);
@@ -265,6 +280,7 @@ export function createServer(): McpServer {
     },
     async ({ property, reservation_id }) => {
       try {
+        assertAllowedProperty(property);
         return ok(await readApi.listTransactions(property, reservation_id));
       } catch (err) {
         return fail(err);
@@ -281,6 +297,7 @@ export function createServer(): McpServer {
     },
     async ({ property, reservation_id }) => {
       try {
+        assertAllowedProperty(property);
         return ok(await readApi.getBookingTimeline(property, reservation_id));
       } catch (err) {
         return fail(err);
@@ -300,6 +317,7 @@ export function createServer(): McpServer {
     },
     async ({ property, query, as_of }) => {
       try {
+        assertAllowedProperty(property);
         return ok(await readApi.getStayContinuation({ property, query, asOf: as_of }));
       } catch (err) {
         return fail(err);
@@ -327,6 +345,7 @@ export function createServer(): McpServer {
     },
     async (args) => {
       try {
+        assertAllowedProperty(args.property);
         return ok(
           await readApi.searchReservations({
             property: args.property,
@@ -372,6 +391,7 @@ export function createServer(): McpServer {
     },
     async (args) => {
       try {
+        assertAllowedProperty(args.property);
         const hasFilter =
           Boolean(args.q?.trim()) ||
           Boolean(args.from?.trim()) ||
@@ -432,14 +452,7 @@ export function createServer(): McpServer {
     },
     async ({ properties, property, from, to }) => {
       try {
-        let targets: Array<"crh" | "hsh" | "rmb" | "lsh">;
-        if (properties && properties.length > 0) {
-          targets = [...new Set(properties)];
-        } else if (property) {
-          targets = [property];
-        } else {
-          targets = ["crh", "hsh", "rmb", "lsh"];
-        }
+        const targets = resolveAvailabilityFanout({ properties, property });
 
         const settled = await Promise.allSettled(
           targets.map((p) => readApi.getAvailability({ property: p, from, to })),
@@ -476,7 +489,7 @@ export function createServer(): McpServer {
 
   server.tool(
     "get_channel_production",
-    "Live Channel Production numbers (Cloudbeds Data Insights) for one stay-date month via ronbot-read-api: revenue, room nights and ADR by source (Booking.com, Hostelworld, Website, Walk-In, ...) with % shares and per-source commission where applicable, plus totals (revenue, roomsSold, commission = sum of per-source commission per the booking-source lookup (Booking.com, Agoda, Airbnb), netRevenue, avgPricePerBed, occupancyPct = % of beds occupied for the month). month is YYYY-MM. Pass properties for one or more hostels, or omit both properties and property to query all (crh/hsh/rmb/lsh) in one call. For year-on-year comparisons call once per month needed. To email the spreadsheet instead, use enqueue_channel_production_report.",
+    "Live Channel Production numbers (Cloudbeds Data Insights) for one stay-date month via ronbot-read-api: revenue, room nights and ADR by source (Booking.com, Hostelworld, Website, Walk-In, ...) with % shares and per-source commission where applicable, plus totals (revenue, roomsSold, commission = sum of per-source commission per the booking-source lookup (Booking.com, Agoda, Airbnb), netRevenue, avgPricePerBed, occupancyPct = % of beds occupied for the month). month is YYYY-MM. Pass properties for one or more hostels, or omit both properties and property to query all allowed hostels in one call (all four when unrestricted; reception defaults to AllowedProperties). For year-on-year comparisons call once per month needed. To email the spreadsheet instead, use enqueue_channel_production_report.",
     {
       month: yearMonth,
       properties: z.array(propertySchema).min(1).max(4).optional(),
@@ -484,14 +497,7 @@ export function createServer(): McpServer {
     },
     async ({ month, properties, property }) => {
       try {
-        let targets: PropertyId[];
-        if (properties && properties.length > 0) {
-          targets = [...new Set(properties)];
-        } else if (property) {
-          targets = [property];
-        } else {
-          targets = [...ALL_PROPERTIES];
-        }
+        const targets = resolveScopedFanout({ properties, property });
 
         const settled = await Promise.allSettled(
           targets.map((p) => readApi.getChannelProduction({ property: p, month })),
@@ -522,7 +528,7 @@ export function createServer(): McpServer {
 
   server.tool(
     "get_occupancy",
-    "Occupancy rate (% of beds occupied, Cloudbeds Data Insights Occupancy report) over an inclusive stay-date range via ronbot-read-api. Returns overall occupancyPct (night-weighted across the range), bedsBooked, revenue, and a month-by-month breakdown. from/to are YYYY-MM-DD (max 366 nights). Pass properties for one or more hostels, or omit both properties and property to query all (crh/hsh/rmb/lsh) in one call.",
+    "Occupancy rate (% of beds occupied, Cloudbeds Data Insights Occupancy report) over an inclusive stay-date range via ronbot-read-api. Returns overall occupancyPct (night-weighted across the range), bedsBooked, revenue, and a month-by-month breakdown. from/to are YYYY-MM-DD (max 366 nights). Pass properties for one or more hostels, or omit both properties and property to query all allowed hostels in one call (all four when unrestricted; reception defaults to AllowedProperties).",
     {
       from: isoDate,
       to: isoDate,
@@ -531,14 +537,7 @@ export function createServer(): McpServer {
     },
     async ({ from, to, properties, property }) => {
       try {
-        let targets: PropertyId[];
-        if (properties && properties.length > 0) {
-          targets = [...new Set(properties)];
-        } else if (property) {
-          targets = [property];
-        } else {
-          targets = [...ALL_PROPERTIES];
-        }
+        const targets = resolveScopedFanout({ properties, property });
 
         const settled = await Promise.allSettled(
           targets.map((p) => readApi.getOccupancy({ property: p, from, to })),
@@ -578,7 +577,7 @@ export function createServer(): McpServer {
     },
     async ({ property, job_type, parameters, requested_by }) => {
       try {
-        assertProperty(property);
+        assertAllowedProperty(property);
         const allowlist = loadJobAllowlist();
         const entry = allowlist[job_type];
         if (!entry) {
@@ -641,7 +640,7 @@ export function createServer(): McpServer {
     },
     async ({ property, job_id, status, requested_by }) => {
       try {
-        assertProperty(property);
+        assertAllowedProperty(property);
         const before = await jobsDb.getJob(property, job_id);
         if (!before) throw new Error(`Job ${job_id} not found`);
         const job = await jobsDb.updateJobStatus(property, job_id, status);
@@ -672,7 +671,7 @@ export function createServer(): McpServer {
     },
     async ({ property, job_id, set, delete: del, requested_by }) => {
       try {
-        assertProperty(property);
+        assertAllowedProperty(property);
         const before = await jobsDb.getJob(property, job_id);
         if (!before) throw new Error(`Job ${job_id} not found`);
         // Same recipient policy as create; digest params are checked on the merged result.
@@ -722,7 +721,7 @@ export function createServer(): McpServer {
       requested_by,
     }) => {
       try {
-        assertProperty(property);
+        assertAllowedProperty(property);
         if (job_type.includes(".") || job_type.includes("/")) {
           throw new Error("job_type must be a short allowlisted name, not a classname");
         }
@@ -786,7 +785,7 @@ export function createServer(): McpServer {
       requested_by,
     }) => {
       try {
-        assertProperty(property);
+        assertAllowedProperty(property);
         const before = await jobSchedulerDb.getJobScheduler(property, scheduler_id);
         if (!before) throw new Error(`Scheduler ${scheduler_id} not found`);
         // Same recipient policy as create; digest params are checked on the merged result.
@@ -830,7 +829,7 @@ export function createServer(): McpServer {
     },
     async ({ property, scheduler_id, requested_by }) => {
       try {
-        assertProperty(property);
+        assertAllowedProperty(property);
         const before = await jobSchedulerDb.getJobScheduler(property, scheduler_id);
         if (!before) throw new Error(`Scheduler ${scheduler_id} not found`);
         await jobSchedulerDb.deleteJobScheduler(property, scheduler_id);
@@ -901,7 +900,7 @@ export function createServer(): McpServer {
     requested_by?: string;
   }) {
     const { property, reservation_id, lock, requested_by } = opts;
-    assertProperty(property);
+    assertAllowedProperty(property);
     const allowlist = loadJobAllowlist();
     const jobType = "CloudbedsLockBedJob";
     const entry = allowlist[jobType];
@@ -1046,7 +1045,7 @@ export function createServer(): McpServer {
     },
     async ({ property, reservation_id, payment_id, transaction_id, requested_by }) => {
       try {
-        assertProperty(property);
+        assertAllowedProperty(property);
         const paymentId = payment_id?.trim() || "";
         const transactionId = transaction_id?.trim() || "";
         if (!paymentId && !transactionId) {
@@ -1152,18 +1151,7 @@ export function createServer(): McpServer {
     async ({ email, property, properties, requested_by }) => {
       try {
         const resolvedEmail = resolveInternalRecipient(email);
-        let targets: Array<"crh" | "hsh" | "rmb">;
-        if (properties && properties.length > 0) {
-          targets = [...new Set(properties)];
-        } else if (property === "all") {
-          targets = [...EDINBURGH_PROPERTIES];
-        } else if (property) {
-          targets = [property];
-        } else {
-          throw new Error(
-            "Specify which Edinburgh hostel: crh, hsh, or rmb (or property=all / properties list). EVL does not apply to lsh.",
-          );
-        }
+        const targets = resolveEvlReportTargets({ properties, property });
 
         const allowlist = loadJobAllowlist();
         const entry = allowlist.RunQuarterlyEvl6PlusNightsReportJob;
@@ -1210,18 +1198,7 @@ export function createServer(): McpServer {
     async ({ year_month, to_emails, property, properties, requested_by }) => {
       try {
         const resolvedEmails = resolveInternalRecipientList(to_emails);
-        let targets: PropertyId[];
-        if (properties && properties.length > 0) {
-          targets = [...new Set(properties)];
-        } else if (property === "all") {
-          targets = [...ALL_PROPERTIES];
-        } else if (property) {
-          targets = [property];
-        } else {
-          throw new Error(
-            "Specify which hostel: crh, hsh, rmb or lsh (or property=all / properties list).",
-          );
-        }
+        const targets = resolveChannelReportTargets({ properties, property });
 
         const allowlist = loadJobAllowlist();
         const entry = allowlist.RunChannelProductionReportJob;
@@ -1330,7 +1307,7 @@ export function createServer(): McpServer {
     },
   );
 
-  if (isMetabaseConfigured()) {
+  if (metabaseToolsEnabled(isMetabaseConfigured())) {
     const displaySchema = z.enum(DISPLAY_TYPES);
 
     server.tool(
@@ -1535,7 +1512,7 @@ export function createServer(): McpServer {
     );
   }
 
-  if (isScratchMaterializeConfigured()) {
+  if (scratchToolsEnabled(isScratchMaterializeConfigured())) {
     server.tool(
       "metabase_materialize_sql",
       "Tier 2: run a validated SELECT (cross-DB wp_* OK) as CREATE TABLE AS into mac_analytics_scratch.adhoc_<slug>_<yyyyMMdd>_<HHmm> (Europe/London). Use when live backoffice SQL is too heavy for a public Metabase card. Then chart with metabase_create_native_question on database_name=mac_analytics querying mac_analytics_scratch.<table>. Fails if table exists or row count would exceed 100000. Prefer live database_name=backoffice when cheap.",
@@ -1626,6 +1603,7 @@ export function createServer(): McpServer {
       },
       async ({ property, table }) => {
         try {
+          assertAllowedProperty(property);
           return ok(await describeTables(property, table));
         } catch (err) {
           return fail(err);
@@ -1644,6 +1622,7 @@ export function createServer(): McpServer {
       },
       async ({ property, sql, max_rows, requested_by }) => {
         try {
+          assertAllowedProperty(property);
           const result = await runAdhocSelect(property, sql, { maxRows: max_rows });
           audit("run_sql", {
             property,
@@ -1701,6 +1680,7 @@ export function createServer(): McpServer {
       async ({ to, subject, body, filename, sheets, requested_by }) => {
         const sqlAudit = sheets.map((s) => ({ name: s.name, property: s.property, sql: s.sql }));
         try {
+          for (const sheet of sheets) assertAllowedProperty(sheet.property);
           const recipients = resolveInternalRecipientList(to);
           const attachmentName = spreadsheetFilename(filename || subject);
 

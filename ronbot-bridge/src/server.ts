@@ -27,13 +27,24 @@ import { WahaClient } from "./waha/client.js";
 import { startSessionMonitor } from "./waha/sessionMonitor.js";
 import { normalizeInbound, type WahaWebhookEvent } from "./waha/types.js";
 
-/** Prompt lines for default / candidate property context (empty if none). */
+/** Prompt lines for default / candidate / allowed property context (empty if none). */
 export function propertyContextLines(
   isGroup: boolean,
   chatId: string,
   senderId: string,
   membership: MembershipCache,
+  persona: PersonaId = "ops",
 ): string[] {
+  if (persona === "reception") {
+    const allowed = isGroup
+      ? ([getGroupProperty(chatId)].filter(Boolean) as PropertyId[])
+      : membership.getSenderReceptionProperties(senderId);
+    if (allowed.length === 0) return [];
+    return [
+      `AllowedProperties=${allowed.join(",")} (hard limit for every property-scoped tool except get_availability, which may query any hostel)`,
+    ];
+  }
+
   if (isGroup) {
     const property = getGroupProperty(chatId);
     if (!property) return [];
@@ -54,6 +65,27 @@ export function propertyContextLines(
     ];
   }
   return [];
+}
+
+export function resolveTurnScope(
+  isGroup: boolean,
+  chatId: string,
+  senderId: string,
+  membership: MembershipCache,
+): { persona: PersonaId; allowedProperties: PropertyId[] } {
+  if (isGroup) {
+    const persona = getGroupPersona(chatId);
+    const property = getGroupProperty(chatId);
+    return {
+      persona,
+      allowedProperties: persona === "reception" && property ? [property] : [],
+    };
+  }
+  const persona = membership.getSenderPersona(senderId) ?? "events";
+  return {
+    persona,
+    allowedProperties: persona === "reception" ? membership.getSenderReceptionProperties(senderId) : [],
+  };
 }
 
 /** Prompt line identifying who asked, so "email me" maps to their alias. */
@@ -264,9 +296,8 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
 
   // Groups use their own persona. DMs use the sender's highest-priority persona (ops wins).
   // An unknown sender falls back to events, the least-privileged persona.
-  const persona: PersonaId = msg.isGroup
-    ? getGroupPersona(chatId)
-    : (membership.getSenderPersona(senderId) ?? "events");
+  const scope = resolveTurnScope(msg.isGroup, chatId, senderId, membership);
+  const persona: PersonaId = scope.persona;
 
   if (recentMessageIds.has(msg.messageId)) return;
   recentMessageIds.add(msg.messageId);
@@ -316,7 +347,7 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
     const context = transcript.formatForPrompt(chatKey);
     const exchanges = transcript.formatRonbotExchanges(chatKey);
     const restartLines =
-      !hasPrimedAgent(chatKey, persona) && transcript.hasBackfilledHistory(chatKey)
+      !hasPrimedAgent(chatKey, scope) && transcript.hasBackfilledHistory(chatKey)
         ? [
             "Note: bridge restarted; the history below was reloaded from WhatsApp and you have no memory of earlier turns beyond it.",
           ]
@@ -332,7 +363,7 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
     ].filter(Boolean);
     const hostelContext = PERSONAS[persona].hostelContext;
     const propertyLines = hostelContext
-      ? propertyContextLines(msg.isGroup, chatId, senderId, membership)
+      ? propertyContextLines(msg.isGroup, chatId, senderId, membership, persona)
       : [];
     const requester = resolveRequester(senderId, membership.getLinkedIds(senderId));
     const prompt = [
@@ -368,9 +399,9 @@ async function handleWahaWebhook(event: WahaWebhookEvent): Promise<void> {
     ].join("\n");
 
     console.log(
-      `handling ${reason} persona=${persona} chat=${chatId}${chatKey !== chatId ? ` key=${chatKey}` : ""} from=${senderId} requester=${requester?.alias ?? "unknown"}${images?.length ? " images=1" : ""}${restartLines.length ? " history=reloaded" : ""}`,
+      `handling ${reason} persona=${persona}${scope.allowedProperties.length ? ` properties=${scope.allowedProperties.join(",")}` : ""} chat=${chatId}${chatKey !== chatId ? ` key=${chatKey}` : ""} from=${senderId} requester=${requester?.alias ?? "unknown"}${images?.length ? " images=1" : ""}${restartLines.length ? " history=reloaded" : ""}`,
     );
-    const answer = await askRonbot(chatKey, persona, prompt, images, {
+    const answer = await askRonbot(chatKey, scope, prompt, images, {
       // Bound to this turn's chat: the model cannot choose another recipient.
       sendImage: async (image) => {
         // Captions can't carry real tags, so any `@<digits>` stays raw (bot id becomes `ronbot`).

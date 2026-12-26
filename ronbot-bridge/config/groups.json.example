@@ -1,5 +1,7 @@
 {
   "groups": [
-    "120363000000000000@g.us"
+    { "id": "120363000000000000@g.us", "persona": "ops" },
+    { "id": "120363000000000001@g.us", "persona": "reception", "property": "crh" },
+    { "id": "120363000000000002@g.us", "persona": "events" }
   ]
 }

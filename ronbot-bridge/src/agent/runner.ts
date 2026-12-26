@@ -7,7 +7,7 @@ import {
   type SDKAgent,
   type SDKImage,
 } from "@cursor/sdk";
-import { config, type PersonaId } from "../env.js";
+import { config, PROPERTY_IDS, type PersonaId, type PropertyId } from "../env.js";
 import type { OutboundImage } from "../waha/client.js";
 import { buildAgentOptions, PERSONAS } from "./personas.js";
 import {
@@ -45,12 +45,27 @@ async function trackGeneratedImages(run: Run, generated: GeneratedFiles): Promis
 
 const agents = new Map<string, ChatAgent>();
 
-/** One agent per chat per persona, so a person's DM can change persona without sharing context. */
-function agentKey(chatId: string, persona: PersonaId): string {
-  return `${chatId}:${persona}`;
+export interface AgentScope {
+  persona: PersonaId;
+  /** Reception allowlist. Empty for ops (unrestricted) and events. */
+  allowedProperties: PropertyId[];
 }
 
-export function mcpEnv(): Record<string, string> {
+export function sortedScopeProperties(properties: PropertyId[]): PropertyId[] {
+  return [...new Set(properties)].sort(
+    (a, b) => PROPERTY_IDS.indexOf(a) - PROPERTY_IDS.indexOf(b),
+  );
+}
+
+/** One agent per chat per persona (and reception property scope). */
+export function agentKey(chatId: string, scope: AgentScope): string {
+  if (scope.persona === "reception") {
+    return `${chatId}:reception:${sortedScopeProperties(scope.allowedProperties).join(",")}`;
+  }
+  return `${chatId}:${scope.persona}`;
+}
+
+export function mcpEnv(scope: AgentScope = { persona: "ops", allowedProperties: [] }): Record<string, string> {
   const env: Record<string, string> = {
     GCP_PROJECT_ID: config.gcpProjectId,
     RONBOT_READ_API_URL: config.ronbotReadApiUrl,
@@ -69,26 +84,44 @@ export function mcpEnv(): Record<string, string> {
   }
   if (config.dbHost) env.DB_HOST = config.dbHost;
   if (config.dbPort) env.DB_PORT = config.dbPort;
-  if (config.sqlRoUser && config.sqlRoPassword) {
+  if (config.sqlRoHost) env.RONBOT_SQL_RO_HOST = config.sqlRoHost;
+  if (config.sqlRoPort) env.RONBOT_SQL_RO_PORT = config.sqlRoPort;
+
+  if (scope.persona === "reception") {
+    const allowed = sortedScopeProperties(scope.allowedProperties);
+    env.RONBOT_MCP_PERSONA = "reception";
+    env.RONBOT_MCP_ALLOWED_PROPERTIES = allowed.join(",");
+    // Per-property RO users only. Never pass the all-hostel ops SQL user, Metabase, or scratch RW.
+    for (const id of allowed) {
+      const creds = config.sqlRoByProperty[id];
+      if (creds.user && creds.password) {
+        env[`RONBOT_SQL_RO_${id.toUpperCase()}_USER`] = creds.user;
+        env[`RONBOT_SQL_RO_${id.toUpperCase()}_PASSWORD`] = creds.password;
+      }
+    }
+  } else if (config.sqlRoUser && config.sqlRoPassword) {
     env.RONBOT_SQL_RO_USER = config.sqlRoUser;
     env.RONBOT_SQL_RO_PASSWORD = config.sqlRoPassword;
-    if (config.sqlRoHost) env.RONBOT_SQL_RO_HOST = config.sqlRoHost;
-    if (config.sqlRoPort) env.RONBOT_SQL_RO_PORT = config.sqlRoPort;
   }
+
   if (config.gmailUser && config.gmailAppPassword) {
     env.RONBOT_GMAIL_USER = config.gmailUser;
     env.RONBOT_GMAIL_APP_PASSWORD = config.gmailAppPassword;
   }
   if (config.reportFromName) env.RONBOT_REPORT_FROM_NAME = config.reportFromName;
   if (config.reportFromAddress) env.RONBOT_REPORT_FROM_ADDRESS = config.reportFromAddress;
-  if (config.metabaseUrl && config.metabaseApiKey) {
+  if (scope.persona !== "reception" && config.metabaseUrl && config.metabaseApiKey) {
     env.METABASE_URL = config.metabaseUrl;
     env.METABASE_API_KEY = config.metabaseApiKey;
     if (config.metabasePublicUrl) {
       env.METABASE_PUBLIC_URL = config.metabasePublicUrl;
     }
   }
-  if (config.analyticsAdhocRwUser && config.analyticsAdhocRwPassword) {
+  if (
+    scope.persona !== "reception" &&
+    config.analyticsAdhocRwUser &&
+    config.analyticsAdhocRwPassword
+  ) {
     env.ANALYTICS_ADHOC_RW_USER = config.analyticsAdhocRwUser;
     env.ANALYTICS_ADHOC_RW_PASSWORD = config.analyticsAdhocRwPassword;
     if (config.analyticsAdhocRwHost) env.ANALYTICS_ADHOC_RW_HOST = config.analyticsAdhocRwHost;
@@ -107,21 +140,22 @@ export async function resolveApiKey(): Promise<string | undefined> {
 }
 
 /** False until the first `askRonbot` for this chat and persona since startup has sent its system prompt. */
-export function hasPrimedAgent(chatId: string, persona: PersonaId): boolean {
-  return agents.get(agentKey(chatId, persona))?.primed ?? false;
+export function hasPrimedAgent(chatId: string, scope: AgentScope): boolean {
+  return agents.get(agentKey(chatId, scope))?.primed ?? false;
 }
 
-async function getOrCreateAgent(chatId: string, persona: PersonaId): Promise<SDKAgent> {
-  const key = agentKey(chatId, persona);
+async function getOrCreateAgent(chatId: string, scope: AgentScope): Promise<SDKAgent> {
+  const key = agentKey(chatId, scope);
   const existing = agents.get(key);
   if (existing) return existing.agent;
 
+  const persona = scope.persona;
   if (persona === "events") {
     // The events persona runs in an empty directory; create it on first use.
     mkdirSync(config.eventsSandboxDir, { recursive: true });
   }
 
-  if (persona === "ops") {
+  if (persona === "ops" || persona === "reception") {
     // Activates <repo>/.cursor/hooks/guard-paths.mjs (inherited by the hook process).
     process.env.RONBOT_OPS_GUARD_ROOT = config.repoRoot;
   }
@@ -138,7 +172,7 @@ async function getOrCreateAgent(chatId: string, persona: PersonaId): Promise<SDK
       repoRoot: config.repoRoot,
       eventsSandboxDir: config.eventsSandboxDir,
       mcpEntry: config.mcpEntry,
-      mcpEnv,
+      mcpEnv: () => mcpEnv(scope),
     }),
   );
   agents.set(key, { agent, busy: false, primed: false, generated: new GeneratedFiles() });
@@ -147,18 +181,19 @@ async function getOrCreateAgent(chatId: string, persona: PersonaId): Promise<SDK
 
 export async function askRonbot(
   chatId: string,
-  persona: PersonaId,
+  scope: AgentScope,
   userPrompt: string,
   images?: SDKImage[],
   hooks?: TurnHooks,
 ): Promise<string> {
-  const key = agentKey(chatId, persona);
+  const persona = scope.persona;
+  const key = agentKey(chatId, scope);
   const slot = agents.get(key);
   if (slot?.busy) {
     return "Still working on your previous question — give me a moment, then ask again.";
   }
 
-  const agent = await getOrCreateAgent(chatId, persona);
+  const agent = await getOrCreateAgent(chatId, scope);
   const entry = agents.get(key)!;
   entry.busy = true;
   try {
