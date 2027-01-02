@@ -113,6 +113,9 @@ public class HSHRoomBedMatcher implements RoomBedMatcher {
 
     @Override
     public BedAssignment parse( String roomNumber ) {
-        return new BedAssignment( getRoomFromRoomNumber( roomNumber ), getBedNameFromRoomNumber( roomNumber ) );
+        // Cloudbeds REST labels sometimes arrive with a leading/trailing space
+        // (e.g. " 3B09BenNevisT"); startsWith() would otherwise miss the room prefix.
+        String label = roomNumber == null ? null : roomNumber.trim();
+        return new BedAssignment( getRoomFromRoomNumber( label ), getBedNameFromRoomNumber( label ) );
     }
 }

@@ -22,6 +22,8 @@ public class HSHRoomBedMatcherTest {
         assertRoomAndBed( "5G04VenusB", "5G", "04VenusB" );
         assertRoomAndBed( "7Batman&Robin", "TB", "Batman&Robin" );
         assertRoomAndBed( "7Will&Kate", "TA", "Will&Kate" );
+        assertRoomAndBed( " 3B09BenNevisT", "3B", "09BenNevisT" );
+        assertRoomAndBed( "3B03LuskentyreSandsT ", "3B", "03LuskentyreSandsT" );
     }
 
     private void assertRoomAndBed( String label, String expectedRoom, String expectedBed ) {
